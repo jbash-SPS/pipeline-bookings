@@ -223,6 +223,55 @@ def load_team_actuals():
     return pd.concat([ex_rr, rr_rows], ignore_index=True)
 
 @st.cache_data(ttl=3600)
+def load_surge_alerts():
+    # Pipeline surge alert: teams whose deals (leads) created in the last complete month exceed
+    # 1.5x their 6-month average (min 20/month). Backtest: flagged team-months ran ~20% under
+    # the ML forecast at 1-3 month horizons. Leads lead opportunities by ~1 month (e.g. the
+    # Jul-2026 UNFI load for Community). Team mapping matches FORECAST_PIPELINE_RUN.
+    return session.sql("""
+        WITH nm(src, tgt) AS (
+            SELECT * FROM VALUES
+                ('Community Team','Community'),('APAC - Australia','Australia'),('APAC - Asia','Asia'),
+                ('Retail - Enterprise','Retailer - Enterprise'),('Retail - Mid Market','Retailer - Mid Market'),
+                ('SS - Analytics Ent','SS - Analytics Enterprise'),('SS - Analytics Mid','SS - Analytics Mid Market'),
+                ('SS - Mid Market','SS - Emerging and Small'),('SS - Europe','Europe Sales')
+            AS t(src, tgt)
+        ),
+        ref AS (SELECT DATE_TRUNC('month', DATEADD(month, -1, CURRENT_DATE()))::DATE AS m),
+        d AS (
+            SELECT DEAL_ID, DATE_TRUNC('month', DEAL_CREATED_DATE)::DATE AS m, PRIMARY_CAMPAIGN_NAME, DEAL_CREATED_DATE,
+                   COALESCE(EMPLOYEE_REPORTING_GROUP, REPORTING_GROUP_PROXY) AS grp
+            FROM PROD_PROVISIONING.FINANCE_SHARE.DEALS_DATA
+            WHERE DEAL_CREATED_DATE >= DATEADD(month, -6, CURRENT_DATE())
+        ),
+        t AS (
+            SELECT COALESCE(nm.tgt, d.grp) AS TEAM, d.*
+            FROM d LEFT JOIN nm ON nm.src = d.grp
+            WHERE COALESCE(d.grp, '') NOT IN ('', 'Do Not Report', 'System Admin', 'Customer Success', 'Revenue Recovery')
+        ),
+        s AS (
+            SELECT t.TEAM,
+                   COUNT(DISTINCT IFF(t.m = ref.m, t.DEAL_ID, NULL)) AS LAST_MONTH,
+                   COUNT(DISTINCT IFF(t.m BETWEEN DATEADD(month, -5, ref.m) AND ref.m, t.DEAL_ID, NULL)) / 6 AS AVG_6M
+            FROM t, ref GROUP BY 1
+        ),
+        camp AS (
+            SELECT t.TEAM, COALESCE(t.PRIMARY_CAMPAIGN_NAME, '(no campaign)') AS CAMPAIGN,
+                   COUNT(DISTINCT t.DEAL_ID) AS N, MIN(t.DEAL_CREATED_DATE)::DATE AS FIRST_LOADED
+            FROM t, ref WHERE t.m = ref.m GROUP BY 1, 2
+            QUALIFY ROW_NUMBER() OVER (PARTITION BY t.TEAM ORDER BY N DESC) <= 3
+        )
+        SELECT s.TEAM, (SELECT m FROM ref) AS REF_MONTH, s.LAST_MONTH, ROUND(s.AVG_6M)::INT AS AVG_6M,
+               ROUND(s.LAST_MONTH / NULLIF(s.AVG_6M, 0), 2) AS RATIO,
+               LISTAGG(c.CAMPAIGN || ' (' || c.N || ', from ' || TO_CHAR(c.FIRST_LOADED, 'Mon DD') || ')', '; ')
+                   WITHIN GROUP (ORDER BY c.N DESC) AS TOP_CAMPAIGNS
+        FROM s LEFT JOIN camp c ON c.TEAM = s.TEAM
+        WHERE s.LAST_MONTH > 1.5 * s.AVG_6M AND s.AVG_6M >= 20
+        GROUP BY 1, 2, 3, 4, 5
+        ORDER BY RATIO DESC
+    """).to_pandas()
+
+@st.cache_data(ttl=3600)
 def load_budget():
     # 2026 plan = ANAPLAN_2026_BACKUP (all teams in the version, so any RR line is included)
     return session.sql(f"""
@@ -769,6 +818,41 @@ elif page == "Team Breakdown":
         pivot = filtered_window.pivot_table(index='SEGMENT', columns='PERIOD_DATE', values='PREDICTED_ARR', aggfunc='sum')
         pivot.columns = [c.strftime('%Y-%m') if hasattr(c, 'strftime') else str(c)[:7] for c in pivot.columns]
         st.dataframe(pivot.style.format("${:,.0f}"), use_container_width=True)
+
+        # Pipeline surge alert — review flag only; the forecast itself is not adjusted
+        SURGE_UPLIFT = 0.20
+        st.subheader("Pipeline Surge Alerts")
+        surge = load_surge_alerts()
+        surge = surge[surge['TEAM'].isin(selected)]
+        if len(surge) > 0:
+            ref_label = pd.to_datetime(surge['REF_MONTH'].iloc[0]).strftime('%b %Y')
+            st.warning(
+                f"{len(surge)} team(s) created leads at more than 1.5x their 6-month average in {ref_label}. "
+                f"In backtests, flagged teams ran about {SURGE_UPLIFT:.0%} above the ML forecast over the next 1-3 months, "
+                "usually from retailer campaign loads. Review these teams before using their forecast."
+            )
+            next3 = filtered_window[filtered_window['PERIOD_DATE'] < today + pd.DateOffset(months=3)]
+            next3 = next3.groupby('SEGMENT')['PREDICTED_ARR'].sum()
+            surge_view = pd.DataFrame({
+                'Team': surge['TEAM'],
+                f'Leads ({ref_label})': surge['LAST_MONTH'],
+                '6-mo avg': surge['AVG_6M'],
+                'x avg': surge['RATIO'],
+                'ML fcst next 3 mo': surge['TEAM'].map(next3).fillna(0),
+            })
+            surge_view[f'With +{SURGE_UPLIFT:.0%} uplift'] = surge_view['ML fcst next 3 mo'] * (1 + SURGE_UPLIFT)
+            surge_view['Top campaigns (leads, first loaded)'] = surge['TOP_CAMPAIGNS'].fillna('')
+            st.dataframe(
+                surge_view.style.format({
+                    'x avg': '{:.2f}x', 'ML fcst next 3 mo': '${:,.0f}', f'With +{SURGE_UPLIFT:.0%} uplift': '${:,.0f}',
+                    f'Leads ({ref_label})': '{:,.0f}', '6-mo avg': '{:,.0f}',
+                }),
+                use_container_width=True, hide_index=True,
+            )
+            st.caption("Uplift column is a guide only (measured backtest bias, not a tested correction). "
+                       "Leads = Salesforce deals created, by team, using the pipeline's team mapping.")
+        else:
+            st.success("No pipeline surges: no selected team created leads above 1.5x its 6-month average last month.")
 
         # Actual bookings — prior 12 complete months
         st.subheader("Actual Bookings — Prior 12 Months")
