@@ -272,6 +272,36 @@ def load_surge_alerts():
     """).to_pandas()
 
 @st.cache_data(ttl=3600)
+def load_team_budget():
+    # Budget by forecast team and month: 2026 = ANAPLAN_2026_BACKUP (PLAN_2026_VERSION), 2027+ = ALIX_PLAN_2027.
+    # Same sources as the main-page budget KPI; team names mapped to FORECAST_PIPELINE_RUN teams
+    # (SS - Mid Market rolls into SS - Emerging and Small, as in the pipeline).
+    return session.sql(f"""
+        WITH bm(src, tgt) AS (
+            SELECT * FROM VALUES
+                ('SS Emerging and Small','SS - Emerging and Small'),('SS Mid Market','SS - Emerging and Small'),
+                ('SS - Mid Market','SS - Emerging and Small'),('SS Enterprise','SS - Enterprise'),
+                ('SS Europe','Europe Sales'),('Analytics ENT','SS - Analytics Enterprise'),
+                ('Analytics Emerging and Small','SS - Analytics Emerging and Small'),('Analytics Europe','SS - Analytics Europe'),
+                ('Analytics SMB','SS - Analytics Mid Market'),('Retail Enterprise','Retailer - Enterprise'),
+                ('Retail Mid Market','Retailer - Mid Market')
+            AS t(src, tgt)
+        )
+        SELECT COALESCE(bm.tgt, st.SALES_TEAM_NAME) AS TEAM, DATE_TRUNC('month', a.FORECAST_DATE)::DATE AS MONTH,
+               SUM(a.ARR_BOOKINGS_AMOUNT)::FLOAT AS BUDGET_ARR
+        FROM PROD_PROVISIONING.FINANCE_SHARE.ANAPLAN_2026_BACKUP a
+        JOIN PROD_PROVISIONING.ANAPLAN.SALES_TEAM st ON st.SALES_TEAM_KEY = a.SALES_TEAM_KEY
+        LEFT JOIN bm ON bm.src = st.SALES_TEAM_NAME
+        WHERE a.VERSIONS_PLANNING = '{PLAN_2026_VERSION}' AND a.FORECAST_DATE < '2027-01-01'
+        GROUP BY 1, 2
+        UNION ALL
+        SELECT COALESCE(bm.tgt, p.SALES_TEAM), DATE_TRUNC('month', p.DATE)::DATE, SUM(p.CLOSED_ARR)::FLOAT
+        FROM PROD_PROVISIONING.FINANCE_SHARE.ALIX_PLAN_2027 p
+        LEFT JOIN bm ON bm.src = p.SALES_TEAM
+        GROUP BY 1, 2
+    """).to_pandas()
+
+@st.cache_data(ttl=3600)
 def load_budget():
     # 2026 plan = ANAPLAN_2026_BACKUP (all teams in the version, so any RR line is included)
     return session.sql(f"""
@@ -853,6 +883,88 @@ elif page == "Team Breakdown":
                        "Leads = Salesforce deals created, by team, using the pipeline's team mapping.")
         else:
             st.success("No pipeline surges: no selected team created leads above 1.5x its 6-month average last month.")
+
+        # ML forecast vs budget — spot team gaps ahead of time
+        st.subheader("ML Forecast vs Budget")
+        # Typical team-level monthly forecast error (WAPE) by horizon from the v4 rolling backtest.
+        # Monthly errors partly cancel over a multi-month total, so the band for a period is the
+        # monthly error / sqrt(months), floored at 10%; a gap inside the band is treated as noise.
+        GAP_PERIODS = {'Next 3 months': (3, 0.20), 'Next 6 months': (6, 0.22),
+                       'Next 12 months': (12, 0.29), 'Full forecast horizon': (None, 0.33)}
+        period = st.radio("Period", list(GAP_PERIODS), horizontal=True, key='gap_period')
+        n_months, monthly_err = GAP_PERIODS[period]
+        fw = filtered_window[['SEGMENT', 'PERIOD_DATE', 'PREDICTED_ARR']].copy()
+        last_fc = fw['PERIOD_DATE'].max()
+        period_end = last_fc if n_months is None else min(today + pd.DateOffset(months=n_months - 1), last_fc)
+        n_in_period = (period_end.year - today.year) * 12 + (period_end.month - today.month) + 1
+        err_band = max(0.10, monthly_err / np.sqrt(n_in_period))
+        fw = fw[fw['PERIOD_DATE'] <= period_end]
+        tb = load_team_budget()
+        tb['MONTH'] = pd.to_datetime(tb['MONTH'])
+        tb = tb[(tb['MONTH'] >= today) & (tb['MONTH'] <= period_end) & tb['TEAM'].isin(selected)]
+
+        gap = pd.DataFrame({'ML forecast': fw.groupby('SEGMENT')['PREDICTED_ARR'].sum(),
+                            'Budget': tb.groupby('TEAM')['BUDGET_ARR'].sum()}).fillna(0)
+        gap = gap[(gap['ML forecast'] != 0) | (gap['Budget'] != 0)]
+        gap['Gap'] = gap['ML forecast'] - gap['Budget']
+        gap['Gap %'] = np.where(gap['Budget'] > 0, gap['Gap'] / gap['Budget'].where(gap['Budget'] > 0), np.nan)
+
+        ta = load_team_actuals()
+        recent = ta[pd.to_datetime(ta['MONTH_CLOSED'] + '-01') >= today - pd.DateOffset(months=3)]
+        recent_arr = recent.groupby('SEGMENT')['ARR_USD'].sum()
+
+        def gap_status(team, r):
+            if team == RR_TEAM:
+                return 'Forecast = plan'
+            if team == MANUAL_ADJ_TEAM:
+                return 'Manual adjustment'
+            if r['Budget'] <= 0:
+                return 'No budget line'
+            if r['ML forecast'] > 0 and recent_arr.get(team, 0) <= 0:
+                return 'No bookings last 3 mo - check'
+            if abs(r['Gap %']) <= err_band:
+                return 'Within forecast error'
+            return 'Below budget' if r['Gap'] < 0 else 'Above budget'
+
+        gap['Status'] = [gap_status(t, r) for t, r in gap.iterrows()]
+        gap = gap.sort_values('Gap')
+        tot = gap[['ML forecast', 'Budget', 'Gap']].sum()
+        n_below = int((gap['Status'] == 'Below budget').sum())
+        period_label = f"{today.strftime('%b %Y')} - {period_end.strftime('%b %Y')}"
+        m1, m2, m3 = st.columns(3)
+        m1.metric(f"ML forecast ({period_label})", f"${tot['ML forecast']/1e6:.1f}M")
+        m2.metric("Budget", f"${tot['Budget']/1e6:.1f}M")
+        m3.metric("Gap to budget", f"${tot['Gap']/1e6:+.1f}M",
+                  delta=f"{tot['Gap']/tot['Budget']*100:+.1f}%" if tot['Budget'] > 0 else None,
+                  help=f"{n_below} team(s) below budget by more than the {err_band:.0%} typical forecast error for this period")
+        gap.loc['Total'] = [tot['ML forecast'], tot['Budget'], tot['Gap'],
+                            tot['Gap'] / tot['Budget'] if tot['Budget'] > 0 else np.nan, '']
+        st.dataframe(
+            gap.style.format({'ML forecast': '${:,.0f}', 'Budget': '${:,.0f}', 'Gap': '${:+,.0f}', 'Gap %': '{:+.1%}'},
+                             na_rep='—'),
+            use_container_width=True,
+        )
+        st.caption(f"Gaps within +/-{err_band:.0%} are marked 'Within forecast error' (typical team-level monthly error "
+                   f"from backtests, {monthly_err:.0%}, scaled for a {n_in_period}-month total, minimum 10%). "
+                   "ML runs ~7-10% high at 10+ months out, so long-horizon gaps are, if anything, understated. "
+                   "Budget: 2026 = ANAPLAN_2026_BACKUP (2026 Budget), 2027 = ALIX_PLAN_2027.")
+
+        chart_team = st.selectbox("Monthly view", ['All selected teams'] + list(gap.index.drop('Total')), key='gap_team')
+        mf = fw if chart_team == 'All selected teams' else fw[fw['SEGMENT'] == chart_team]
+        mb = tb if chart_team == 'All selected teams' else tb[tb['TEAM'] == chart_team]
+        monthly = pd.concat([
+            mf.groupby('PERIOD_DATE')['PREDICTED_ARR'].sum().rename('ARR').reset_index().assign(Series='ML forecast'),
+            mb.groupby('MONTH')['BUDGET_ARR'].sum().rename('ARR').reset_index().rename(columns={'MONTH': 'PERIOD_DATE'}).assign(Series='Budget'),
+        ])
+        if len(monthly) > 0:
+            gap_chart = alt.Chart(monthly).mark_line(point=True).encode(
+                x=alt.X('PERIOD_DATE:T', title='Month'),
+                y=alt.Y('ARR:Q', title='ARR', axis=alt.Axis(format='$,.0s')),
+                color=alt.Color('Series:N', title=None),
+                tooltip=[alt.Tooltip('PERIOD_DATE:T', title='Month', format='%b %Y'), 'Series:N',
+                         alt.Tooltip('ARR:Q', format='$,.0f')],
+            ).properties(height=320, title=f"{chart_team}: ML forecast vs budget")
+            st.altair_chart(gap_chart, use_container_width=True)
 
         # Actual bookings — prior 12 complete months
         st.subheader("Actual Bookings — Prior 12 Months")
