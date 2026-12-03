@@ -31,8 +31,8 @@ PRED_COLS = ['PREDICTED_ARR', 'ETS_PRED', 'PROPHET_PRED', 'XGBOOST_PRED', 'SMLY_
 MANUAL_ADJ = {'2026-12': 1_880_000.0}
 MANUAL_ADJ_TEAM = 'Manual Adjustment'
 # Revenue Recovery budget for months where the Anaplan 2026 Budget has no RR line (Joel, 2026-12-03:
-# use the $1.0M RR finance forecast so the Last Month KPI compares like for like). 2027 plan includes RR.
-RR_BUDGET_ADJ = {'2026-11': 1_000_000.0}
+# use the RR finance forecast so the budget KPIs compare like for like). 2027 plan includes RR.
+RR_BUDGET_ADJ = {'2026-11': 1_000_000.0, '2026-12': 1_880_000.0}
 
 @st.cache_data(ttl=600)
 def load_rr_bookings():
@@ -345,7 +345,7 @@ run_date = forecast_df['RUN_DATE'].iloc[0] if len(forecast_df) > 0 else "N/A"
 st.sidebar.caption(f"Last run: {run_date}")
 st.sidebar.caption("Includes Revenue Recovery: actuals and pipeline from the REVENUE_RETENTION_SEMANTIC semantic view "
                    "(1P RR products); RR forecast = RR finance plan (2026: ANAPLAN_2026_BACKUP, which has no RR line "
-                   "yet, so $0; 2027: ALIX). Nov 2026 budget includes the $1.0M RR finance forecast.")
+                   "yet, so $0; 2027: ALIX). Nov/Dec 2026 budget includes the RR finance forecast ($1.0M / $1.88M).")
 
 # ============================================================================
 # PAGE 1: FORECAST OVERVIEW
@@ -455,7 +455,7 @@ if page == "Forecast Overview":
     st.altair_chart(chart, use_container_width=True)
     st.caption("All lines include Revenue Recovery. RR is not modelled (history too sparse): the ML forecast carries the "
                "RR finance plan. Budget = ANAPLAN_2026_BACKUP '2026 Budget', which has no RR line, so 2026 adds $0 for RR "
-               "to forecast and budget (except Nov 2026 budget, which adds the $1.0M RR finance forecast); 2027 uses the ALIX RR row. Dec 2026 forecast includes a one-time +$1.88M manual "
+               "to forecast and budget (except Nov/Dec 2026 budget, which add the $1.0M / $1.88M RR finance forecast); 2027 uses the ALIX RR row. Dec 2026 forecast includes a one-time +$1.88M manual "
                "adjustment for a known data gap.")
 
     # ---- Load Pipeline Data (used by Month Pacing and Open Pipeline sections) ----
