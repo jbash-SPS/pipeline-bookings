@@ -4,10 +4,11 @@ Validated against `PROD_PROVISIONING.FINANCE_TEAM.ARR_BOOKINGS` for January thro
 
 ## Summary
 
-- **104 of 134 team-months (78%) within +/-1%**
+- Europe Sales excluded from the team-month tables until the TIE (Synergy) connection is complete (see Known Outliers #1)
+- **104 of 126 team-months (83%) within +/-1%** (15 teams, Europe Sales excluded)
 - 5 teams perfect across all 8 months
 - 6 teams match 7 of 8 months
-- 5 of 8 monthly company-wide totals within +/-1%
+- 3 of 8 monthly totals within +/-1% (all teams except Europe Sales)
 
 ## Team-Month Variance (%)
 
@@ -28,20 +29,50 @@ Validated against `PROD_PROVISIONING.FINANCE_TEAM.ARR_BOOKINGS` for January thro
 | SS - Analytics Enterprise | 10.7 | -3.9 | 0.0 | 0.0 | 0.0 | 0.0 | 5.4 | 0.0 | 5 |
 | SS - Mid Market | 17.5 | 9.2 | -3.0 | -0.9 | -0.7 | -1.4 | -0.7 | -0.2 | 4 |
 | Logistics Sales | 0.0 | 0.0 | 0.0 | 1.3 | 1.4 | 8.0 | -8.4 | 6.9 | 3 |
-| Europe Sales | -28.3 | -17.4 | -13.5 | -10.0 | -22.0 | -16.8 | -8.6 | -6.7 | 0 |
+| **Total** | **-0.1** | **+0.6** | **-0.1** | **+0.3** | **+0.3** | **+0.1** | **-1.1** | **+0.7** | **7** |
+
+Total row = net $ variance / actual for these 15 teams only, Europe Sales excluded (2026-11-17 re-run data; YTD +0.1%). OK = months within +/-1%. It differs from the Monthly Total Variance table below, which covers all teams in the report.
+
+## Team-Month Variance ($)
+
+Modeled minus actual, USD (positive = model over). Total = net Jan-Aug. Re-run 2026-11-17 against current data; a few % cells have drifted slightly from the table above since that run (1Screen Aug +51.5%, Community Jul +0.6% / Aug 0.0%).
+
+| Team | Jan | Feb | Mar | Apr | May | Jun | Jul | Aug | Total |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| Manufacturing Sales | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| Retailer - Mid Market | 0 | 0 | 0 | 0 | 0 | -676 | 0 | 0 | -676 |
+| SS - Analytics Europe | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| Australia | 1,899 | 10 | 14 | 167 | -5 | -594 | -5 | -307 | 1,179 |
+| SS - Analytics E&S | 0 | 0 | -2 | 0 | 0 | 0 | 0 | 0 | -2 |
+| 1Screen | 783 | -16 | -2,526 | -2 | -103 | 0 | -243 | 17,941 | 15,834 |
+| Asia | 0 | -9,006 | -1,008 | 0 | 0 | 588 | 0 | 696 | -8,730 |
+| Retailer - Enterprise | 0 | 0 | 0 | 0 | 0 | 0 | -79,992 | 0 | -79,992 |
+| SS - Analytics Mid Market | 0 | 0 | -1,404 | 0 | 0 | 0 | 0 | 0 | -1,404 |
+| SS - Emerging and Small | -141,306 | 13,478 | 11,268 | -3,457 | 23,028 | 30,109 | -1,122 | 20,013 | -47,989 |
+| SS - Enterprise | 36,745 | 5,885 | 1,644 | -360 | 0 | 0 | 0 | 1,389 | 45,303 |
+| Community | 2 | 317 | -2,967 | 30,829 | -2,200 | -33,935 | 4,624 | 433 | -2,897 |
+| SS - Analytics Enterprise | 10,739 | -10,740 | 0 | 0 | 0 | 0 | 13,306 | 0 | 13,305 |
+| SS - Mid Market | 84,649 | 42,061 | -20,982 | -4,589 | -2,940 | -9,437 | -3,470 | -711 | 84,581 |
+| Logistics Sales | 0 | 0 | 0 | 2,400 | 2,460 | 22,776 | -22,776 | 14,990 | 19,850 |
+| **Total** | **-6,489** | **41,989** | **-15,963** | **24,988** | **20,240** | **8,831** | **-89,678** | **54,444** | **38,362** |
+
+Note: Retailer - Enterprise Jul (-$79,992) is offset exactly by +$79,992 the model credits to Supply Chain Performance in Jul (not a report team that month) — a team-assignment difference, not missing ARR.
 
 ## Monthly Total Variance
 
+All report teams except Europe Sales (re-run 2026-11-17). Actuals include Revenue Recovery (Aug $353,993), which the model excludes.
+
 | Month | Actual | Modeled | % Variance |
 |---|---:|---:|--:|
-| Jan | 5,913,439 | 5,991,207 | +1.3% |
-| Feb | 6,880,841 | 7,164,341 | +4.1% |
-| Mar | 11,981,927 | 11,947,978 | -0.3% |
-| Apr | 9,191,721 | 9,292,973 | +1.1% |
-| May | 7,285,094 | 7,294,093 | +0.1% |
-| Jun | 11,055,430 | 11,061,940 | +0.1% |
-| Jul | 8,840,321 | 8,791,661 | -0.6% |
-| Aug | 8,698,022 | 8,382,841 | -3.6% |
+| Jan | 5,638,455 | 5,794,915 | +2.8% |
+| Feb | 6,572,440 | 6,909,563 | +5.1% |
+| Mar | 11,238,198 | 11,301,995 | +0.6% |
+| Apr | 8,598,897 | 8,759,266 | +1.9% |
+| May | 6,836,458 | 6,949,258 | +1.6% |
+| Jun | 10,488,978 | 10,591,700 | +1.0% |
+| Jul | 8,060,442 | 8,078,952 | +0.2% |
+| Aug | 8,447,617 | 8,148,702 | -3.5% |
+| **Total** | **65,881,485** | **66,534,351** | **+1.0%** |
 
 ## Known Outliers and Root Causes
 
