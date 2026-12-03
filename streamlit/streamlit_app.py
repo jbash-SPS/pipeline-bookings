@@ -343,9 +343,7 @@ def load_accuracy():
 forecast_df = load_forecast()
 run_date = forecast_df['RUN_DATE'].iloc[0] if len(forecast_df) > 0 else "N/A"
 st.sidebar.caption(f"Last run: {run_date}")
-st.sidebar.caption("Includes Revenue Recovery: actuals and pipeline from the REVENUE_RETENTION_SEMANTIC semantic view "
-                   "(1P RR products); RR forecast = RR finance plan (2026: ANAPLAN_2026_BACKUP, which has no RR line "
-                   "yet, so $0; 2027: ALIX). Nov/Dec 2026 budget includes the RR finance forecast ($1.0M / $1.88M).")
+st.sidebar.caption("Revenue Recovery forecasting utilizes Finance forecasting at this time, due to lack of available historic data.")
 
 # ============================================================================
 # PAGE 1: FORECAST OVERVIEW
@@ -453,10 +451,7 @@ if page == "Forecast Overview":
         width='container', height=400, title='Monthly Bookings ARR: Actual vs ML Forecast vs Plan')
 
     st.altair_chart(chart, use_container_width=True)
-    st.caption("All lines include Revenue Recovery. RR is not modelled (history too sparse): the ML forecast carries the "
-               "RR finance plan. Budget = ANAPLAN_2026_BACKUP '2026 Budget', which has no RR line, so 2026 adds $0 for RR "
-               "to forecast and budget (except Nov/Dec 2026 budget, which add the $1.0M / $1.88M RR finance forecast); 2027 uses the ALIX RR row. Dec 2026 forecast includes a one-time +$1.88M manual "
-               "adjustment for a known data gap.")
+    st.caption("Revenue Recovery forecasting utilizes Finance forecasting at this time, due to lack of available historic data.")
 
     # ---- Load Pipeline Data (used by Month Pacing and Open Pipeline sections) ----
     AGE_CLOSE_RATES = {'0-14d': 0.89, '15-30d': 0.80, '31-90d': 0.61, '91-180d': 0.39, '180d+': 0.31}
