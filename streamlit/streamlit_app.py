@@ -30,6 +30,9 @@ PRED_COLS = ['PREDICTED_ARR', 'ETS_PRED', 'PROPHET_PRED', 'XGBOOST_PRED', 'SMLY_
 # One-time manual forecast adjustments by month (Joel, 2026-12-01: data gap, Dec 2026 +$1.88M)
 MANUAL_ADJ = {'2026-12': 1_880_000.0}
 MANUAL_ADJ_TEAM = 'Manual Adjustment'
+# Revenue Recovery budget for months where the Anaplan 2026 Budget has no RR line (Joel, 2026-12-03:
+# use the $1.0M RR finance forecast so the Last Month KPI compares like for like). 2027 plan includes RR.
+RR_BUDGET_ADJ = {'2026-11': 1_000_000.0}
 
 @st.cache_data(ttl=600)
 def load_rr_bookings():
@@ -303,13 +306,16 @@ def load_team_budget():
 
 @st.cache_data(ttl=3600)
 def load_budget():
-    # 2026 plan = ANAPLAN_2026_BACKUP (all teams in the version, so any RR line is included)
-    return session.sql(f"""
+    # 2026 plan = ANAPLAN_2026_BACKUP (all teams in the version, so any RR line is included),
+    # plus RR_BUDGET_ADJ for months with no RR line in Anaplan
+    budget = session.sql(f"""
         SELECT TO_CHAR(FORECAST_DATE, 'YYYY-MM') AS MONTH, SUM(ARR_BOOKINGS_AMOUNT)::FLOAT AS BUDGET_ARR
         FROM PROD_PROVISIONING.FINANCE_SHARE.ANAPLAN_2026_BACKUP
         WHERE VERSIONS_PLANNING = '{PLAN_2026_VERSION}'
         GROUP BY 1 ORDER BY 1
     """).to_pandas()
+    budget['BUDGET_ARR'] = budget['BUDGET_ARR'] + budget['MONTH'].map(RR_BUDGET_ADJ).fillna(0.0)
+    return budget
 
 @st.cache_data(ttl=3600)
 def load_plan():
@@ -339,7 +345,7 @@ run_date = forecast_df['RUN_DATE'].iloc[0] if len(forecast_df) > 0 else "N/A"
 st.sidebar.caption(f"Last run: {run_date}")
 st.sidebar.caption("Includes Revenue Recovery: actuals and pipeline from the REVENUE_RETENTION_SEMANTIC semantic view "
                    "(1P RR products); RR forecast = RR finance plan (2026: ANAPLAN_2026_BACKUP, which has no RR line "
-                   "yet, so $0; 2027: ALIX).")
+                   "yet, so $0; 2027: ALIX). Nov 2026 budget includes the $1.0M RR finance forecast.")
 
 # ============================================================================
 # PAGE 1: FORECAST OVERVIEW
@@ -449,7 +455,7 @@ if page == "Forecast Overview":
     st.altair_chart(chart, use_container_width=True)
     st.caption("All lines include Revenue Recovery. RR is not modelled (history too sparse): the ML forecast carries the "
                "RR finance plan. Budget = ANAPLAN_2026_BACKUP '2026 Budget', which has no RR line, so 2026 adds $0 for RR "
-               "to forecast and budget; 2027 uses the ALIX RR row. Dec 2026 forecast includes a one-time +$1.88M manual "
+               "to forecast and budget (except Nov 2026 budget, which adds the $1.0M RR finance forecast); 2027 uses the ALIX RR row. Dec 2026 forecast includes a one-time +$1.88M manual "
                "adjustment for a known data gap.")
 
     # ---- Load Pipeline Data (used by Month Pacing and Open Pipeline sections) ----
