@@ -33,6 +33,19 @@ MANUAL_ADJ_TEAM = 'Manual Adjustment'
 # Revenue Recovery budget for months where the Anaplan 2026 Budget has no RR line (Joel, 2026-12-03:
 # use the RR finance forecast so the budget KPIs compare like for like). 2027 plan includes RR.
 RR_BUDGET_ADJ = {'2026-11': 1_000_000.0, '2026-12': 1_880_000.0}
+# Lead source groups shared by the Lead Source and Pipeline Health pages (DEALS_DATA.LEAD_SOURCE_CATEGORY_1/2)
+LEAD_SOURCES = ['Outbound', 'Inbound', 'Community', 'Channel', 'Internal Referral', 'External Referral',
+                'Campaign / Add-on', 'Unknown']
+
+def lead_source_sql(a='d'):
+    return f"""CASE WHEN {a}.LEAD_SOURCE_CATEGORY_1 IN ('Inbound', 'Website Plus') THEN 'Inbound'
+                WHEN {a}.LEAD_SOURCE_CATEGORY_1 = 'Outbound' THEN 'Outbound'
+                WHEN {a}.LEAD_SOURCE_CATEGORY_1 = 'Internal Referral' THEN 'Internal Referral'
+                WHEN {a}.LEAD_SOURCE_CATEGORY_1 = 'External Referral' AND {a}.LEAD_SOURCE_CATEGORY_2 = 'Channel' THEN 'Channel'
+                WHEN {a}.LEAD_SOURCE_CATEGORY_1 = 'External Referral' THEN 'External Referral'
+                WHEN {a}.LEAD_SOURCE_CATEGORY_1 = 'Community' THEN 'Community'
+                WHEN {a}.LEAD_SOURCE_CATEGORY_1 = 'Other' THEN 'Campaign / Add-on'
+                ELSE 'Unknown' END"""
 
 @st.cache_data(ttl=600)
 def load_rr_bookings():
@@ -481,7 +494,7 @@ if page == "Forecast Overview":
     @st.cache_data(ttl=600)
     def load_pipeline_scored():
         # Same basis as bookings: Commissionable ARR split %, USD via latest BC FX, same exclusions
-        return session.sql("""
+        return session.sql(f"""
             WITH fx AS (
                 SELECT CURRENCY_CODE AS currency, 1 / EXCHANGE_RATE AS rate
                 FROM PROD_PROVISIONING.BUSINESS_CENTRAL.CURRENCY_EXCHANGE_RATE
@@ -1580,8 +1593,7 @@ elif page == "Lead Source":
     st.title("Lead source")
     st.caption("Bookings, win rates and open pipeline by lead source. Revenue Recovery is excluded on this page.")
 
-    SOURCES = ['Outbound', 'Inbound', 'Community', 'Channel', 'Internal Referral', 'External Referral',
-               'Campaign / Add-on', 'Unknown']
+    SOURCES = LEAD_SOURCES
 
     @st.cache_data(ttl=3600)
     def load_lead_source():
@@ -1593,14 +1605,7 @@ elif page == "Lead Source":
             base AS (
                 SELECT d.OPP_ID, d.DEAL_STAGE, d.BOOKING, d.MONTH_CLOSED, d.LEAD_SOURCE_CATEGORY_2 AS CAT2,
                        d.OPP_CREATED_DATE::DATE AS CREATED, d.ESTIMATED_CLOSE_DATE::DATE AS ECD, d.DAYS_OPP_TO_CLOSE,
-                       CASE WHEN d.LEAD_SOURCE_CATEGORY_1 IN ('Inbound', 'Website Plus') THEN 'Inbound'
-                            WHEN d.LEAD_SOURCE_CATEGORY_1 = 'Outbound' THEN 'Outbound'
-                            WHEN d.LEAD_SOURCE_CATEGORY_1 = 'Internal Referral' THEN 'Internal Referral'
-                            WHEN d.LEAD_SOURCE_CATEGORY_1 = 'External Referral' AND d.LEAD_SOURCE_CATEGORY_2 = 'Channel' THEN 'Channel'
-                            WHEN d.LEAD_SOURCE_CATEGORY_1 = 'External Referral' THEN 'External Referral'
-                            WHEN d.LEAD_SOURCE_CATEGORY_1 = 'Community' THEN 'Community'
-                            WHEN d.LEAD_SOURCE_CATEGORY_1 = 'Other' THEN 'Campaign / Add-on'
-                            ELSE 'Unknown' END AS SRC,
+                       {lead_source_sql('d')} AS SRC,
                        IFF(d.DEAL_STAGE = 'Closed Won', d.BOOKINGS_ANNUALIZED_RECURRING_REVENUE, d.COMMISSIONABLE_ARR)
                          / IFF(d.CURRENCY_CODE IN ('AUD', 'CAD', 'EUR'), f.rate, 1) * os.SPLIT_PERCENTAGE / 100 AS ARR
                 FROM PROD_PROVISIONING.FINANCE_SHARE.DEALS_DATA d
@@ -1842,7 +1847,9 @@ elif page == "Pipeline Health (In Dev)":
                "and limited to legitimate deals (see Definitions below). Revenue Recovery is excluded on this page.")
 
     @st.cache_data(ttl=3600)
-    def load_pipeline_health():
+    def load_pipeline_health(sources):
+        # sources comes only from LEAD_SOURCES (multiselect options), never free text
+        src_in = ", ".join("'" + s + "'" for s in sources if s in LEAD_SOURCES) or "''"
         return session.sql("""
             WITH d AS (
                 SELECT d.*, o.OPPORTUNITY_TYPE AS OPP_TYPE,
@@ -1862,6 +1869,7 @@ elif page == "Pipeline Health (In Dev)":
                 SELECT d.DEAL_KEY, d.OPP_ID, d.BOOKING, d.MONTH_CLOSED, d.BOOKINGS_AMOUNT_CONVERTED AS BK,
                        d.OPPORTUNITY_AMOUNT_CONVERTED AS AMT,
                        IFF(d.LEAD_SOURCE_CATEGORY_1 = 'Community', 1, 0) AS IS_COMMUNITY,
+                       __SRC_CASE__ AS SRC,
                        COALESCE(d.DEAL_CREATED_DATE, d.LEAD_CREATED_DATE, d.OPP_CREATED_DATE)::DATE AS CREATED,
                        CASE
                          WHEN d.REVENUE_RECOVERY_TYPE IS NOT NULL OR d.LEAD_LEAD_SOURCE = 'Revenue Recovery'
@@ -1886,7 +1894,7 @@ elif page == "Pipeline Health (In Dev)":
             ),
             legit AS (
                 SELECT DEAL_KEY, MAX(AMT) AS AMT, MIN(CREATED) AS CREATED, MAX(IS_COMMUNITY) AS IS_COMMUNITY
-                FROM c WHERE CLS = 'KEEP' GROUP BY 1
+                FROM c WHERE CLS = 'KEEP' AND SRC IN (__SRC_IN__) GROUP BY 1
             ),
             months AS (
                 SELECT M FROM (SELECT DATEADD(month, SEQ4(), '2019-01-01'::DATE) AS M
@@ -1920,14 +1928,14 @@ elif page == "Pipeline Health (In Dev)":
             bk AS (
                 SELECT TO_DATE(MONTH_CLOSED || '-01') AS M, SUM(BK) AS BOOKINGS_ARR, COUNT(*) AS WON_DEALS
                 FROM (SELECT OPP_ID, ANY_VALUE(MONTH_CLOSED) AS MONTH_CLOSED, MAX(BK) AS BK
-                      FROM c WHERE CLS = 'KEEP' AND BOOKING = 'Booking' AND OPP_ID IS NOT NULL GROUP BY 1)
+                      FROM c WHERE CLS = 'KEEP' AND SRC IN (__SRC_IN__) AND BOOKING = 'Booking' AND OPP_ID IS NOT NULL GROUP BY 1)
                 WHERE MONTH_CLOSED >= '2019-01' AND MONTH_CLOSED <= TO_CHAR(CURRENT_DATE(), 'YYYY-MM')
                 GROUP BY 1
             ),
             sp AS (
                 SELECT s.OPPORTUNITY_ID AS OPP_ID, s.OPPORTUNITY_SPLIT_EMPLOYEE_ID AS REP
                 FROM PROD_PROVISIONING.SALESFORCE.OPPORTUNITY_SPLIT s
-                JOIN (SELECT DISTINCT OPP_ID FROM c WHERE CLS = 'KEEP' AND OPP_ID IS NOT NULL) l
+                JOIN (SELECT DISTINCT OPP_ID FROM c WHERE CLS = 'KEEP' AND SRC IN (__SRC_IN__) AND OPP_ID IS NOT NULL) l
                   ON l.OPP_ID = s.OPPORTUNITY_ID
                 WHERE s.OPPORTUNITY_SPLIT_TYPE = 'Commissionable ARR' AND s.SPLIT_PERCENTAGE > 0
                   AND s.OPPORTUNITY_SPLIT_EMPLOYEE_ID IS NOT NULL
@@ -1946,10 +1954,14 @@ elif page == "Pipeline Health (In Dev)":
             LEFT JOIN reps r ON r.M = p.M
             LEFT JOIN bk b ON b.M = p.M
             ORDER BY 1
-        """).to_pandas()
+        """.replace('__SRC_CASE__', lead_source_sql('d')).replace('__SRC_IN__', src_in)).to_pandas()
 
+    ph_sources = st.multiselect("Lead sources", LEAD_SOURCES, default=LEAD_SOURCES, key='ph_sources')
+    if not ph_sources:
+        st.info("Select at least one lead source.")
+        st.stop()
     with st.spinner("Rebuilding monthly pipeline history..."):
-        ph = load_pipeline_health()
+        ph = load_pipeline_health(tuple(sorted(ph_sources)))
 
     ph['MONTH'] = pd.to_datetime(ph['MONTH'])
     num_cols = ['OPEN_OPPS', 'OPEN_PIPELINE_ARR', 'LEADS_270D', 'COMMUNITY_LEADS_270D', 'OPPS_270D',
