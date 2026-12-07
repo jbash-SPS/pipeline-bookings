@@ -903,19 +903,22 @@ elif page == "Team Breakdown":
         # Typical team-level monthly forecast error (WAPE) by horizon from the v4 rolling backtest.
         # Monthly errors partly cancel over a multi-month total, so the band for a period is the
         # monthly error / sqrt(months), floored at 10%; a gap inside the band is treated as noise.
-        GAP_PERIODS = {'Next 3 months': (3, 0.20), 'Next 6 months': (6, 0.22),
-                       'Next 12 months': (12, 0.29), 'Full forecast horizon': (None, 0.33)}
-        period = st.radio("Period", list(GAP_PERIODS), horizontal=True, key='gap_period')
-        n_months, monthly_err = GAP_PERIODS[period]
+        # (start offset from this month, months or None = to end of horizon, monthly team WAPE)
+        GAP_PERIODS = {'This month': (0, 1, 0.20), 'Next month': (1, 1, 0.20),
+                       'Next 3 months': (0, 3, 0.20), 'Next 6 months': (0, 6, 0.22),
+                       'Next 12 months': (0, 12, 0.29), 'Full forecast horizon': (0, None, 0.33)}
+        period = st.radio("Period", list(GAP_PERIODS), index=2, horizontal=True, key='gap_period')
+        start_off, n_months, monthly_err = GAP_PERIODS[period]
+        period_start = today + pd.DateOffset(months=start_off)
         fw = filtered_window[['SEGMENT', 'PERIOD_DATE', 'PREDICTED_ARR']].copy()
         last_fc = fw['PERIOD_DATE'].max()
-        period_end = last_fc if n_months is None else min(today + pd.DateOffset(months=n_months - 1), last_fc)
-        n_in_period = (period_end.year - today.year) * 12 + (period_end.month - today.month) + 1
-        err_band = max(0.10, monthly_err / np.sqrt(n_in_period))
-        fw = fw[fw['PERIOD_DATE'] <= period_end]
+        period_end = last_fc if n_months is None else min(period_start + pd.DateOffset(months=n_months - 1), last_fc)
+        n_in_period = (period_end.year - period_start.year) * 12 + (period_end.month - period_start.month) + 1
+        err_band = max(0.10, monthly_err / np.sqrt(max(n_in_period, 1)))
+        fw = fw[(fw['PERIOD_DATE'] >= period_start) & (fw['PERIOD_DATE'] <= period_end)]
         tb = load_team_budget()
         tb['MONTH'] = pd.to_datetime(tb['MONTH'])
-        tb = tb[(tb['MONTH'] >= today) & (tb['MONTH'] <= period_end) & tb['TEAM'].isin(selected)]
+        tb = tb[(tb['MONTH'] >= period_start) & (tb['MONTH'] <= period_end) & tb['TEAM'].isin(selected)]
 
         gap = pd.DataFrame({'ML forecast': fw.groupby('SEGMENT')['PREDICTED_ARR'].sum(),
                             'Budget': tb.groupby('TEAM')['BUDGET_ARR'].sum()}).fillna(0)
@@ -944,7 +947,8 @@ elif page == "Team Breakdown":
         gap = gap.sort_values('Gap')
         tot = gap[['ML forecast', 'Budget', 'Gap']].sum()
         n_below = int((gap['Status'] == 'Below budget').sum())
-        period_label = f"{today.strftime('%b %Y')} - {period_end.strftime('%b %Y')}"
+        period_label = f"{period_start.strftime('%b %Y')} - {period_end.strftime('%b %Y')}" \
+            if period_end > period_start else period_start.strftime('%b %Y')
         m1, m2, m3 = st.columns(3)
         m1.metric(f"ML forecast ({period_label})", f"${tot['ML forecast']/1e6:.1f}M")
         m2.metric("Budget", f"${tot['Budget']/1e6:.1f}M")
