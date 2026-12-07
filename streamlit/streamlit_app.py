@@ -1581,7 +1581,7 @@ elif page == "Lead Source":
     st.caption("Bookings, win rates and open pipeline by lead source. Revenue Recovery is excluded on this page.")
 
     SOURCES = ['Outbound', 'Inbound', 'Community', 'Channel', 'Internal Referral', 'External Referral',
-               'Other / Unknown']
+               'Campaign / Add-on', 'Unknown']
 
     @st.cache_data(ttl=3600)
     def load_lead_source():
@@ -1599,7 +1599,8 @@ elif page == "Lead Source":
                             WHEN d.LEAD_SOURCE_CATEGORY_1 = 'External Referral' AND d.LEAD_SOURCE_CATEGORY_2 = 'Channel' THEN 'Channel'
                             WHEN d.LEAD_SOURCE_CATEGORY_1 = 'External Referral' THEN 'External Referral'
                             WHEN d.LEAD_SOURCE_CATEGORY_1 = 'Community' THEN 'Community'
-                            ELSE 'Other / Unknown' END AS SRC,
+                            WHEN d.LEAD_SOURCE_CATEGORY_1 = 'Other' THEN 'Campaign / Add-on'
+                            ELSE 'Unknown' END AS SRC,
                        IFF(d.DEAL_STAGE = 'Closed Won', d.BOOKINGS_ANNUALIZED_RECURRING_REVENUE, d.COMMISSIONABLE_ARR)
                          / IFF(d.CURRENCY_CODE IN ('AUD', 'CAD', 'EUR'), f.rate, 1) * os.SPLIT_PERCENTAGE / 100 AS ARR
                 FROM PROD_PROVISIONING.FINANCE_SHARE.DEALS_DATA d
@@ -1819,7 +1820,9 @@ elif page == "Lead Source":
             "- **Outbound**, **Internal Referral** and **Community** as labelled.\n"
             "- **Channel:** External Referral with category 2 = Channel.\n"
             "- **External Referral:** all other External Referral (customer, logistics), excluding Revenue Recovery.\n"
-            "- **Other / Unknown:** everything else.\n\n"
+            "- **Campaign / Add-on:** lead source 'Other' — campaign-driven add-on sales to existing customers "
+            "(Additional Username Campaign through 2024, VDR Solution, PDF Order Automation, Analytics master contracts).\n"
+            "- **Unknown:** lead source Unknown or blank.\n\n"
             "**Values.** Won deals use bookings ARR; open and lost deals use Commissionable ARR (bookings ARR is "
             "zero until a deal is won). Split-weighted, FX-converted for AUD/CAD/EUR, excluding Rate Reduction and "
             "the Do Not Report, System Admin, Customer Success and Revenue Recovery split teams.\n\n"
