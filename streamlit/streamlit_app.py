@@ -292,7 +292,7 @@ def load_team_budget():
     # Budget by forecast team and month: 2026 = ANAPLAN_2026_BACKUP (PLAN_2026_VERSION), 2027+ = ALIX_PLAN_2027.
     # Same sources as the main-page budget KPI; team names mapped to FORECAST_PIPELINE_RUN teams
     # (SS - Mid Market rolls into SS - Emerging and Small, as in the pipeline).
-    return session.sql(f"""
+    tb = session.sql(f"""
         WITH bm(src, tgt) AS (
             SELECT * FROM VALUES
                 ('SS Emerging and Small','SS - Emerging and Small'),('SS Mid Market','SS - Emerging and Small'),
@@ -316,6 +316,10 @@ def load_team_budget():
         LEFT JOIN bm ON bm.src = p.SALES_TEAM
         GROUP BY 1, 2
     """).to_pandas()
+    # Same RR_BUDGET_ADJ as load_budget, as the RR team's budget, so team totals match the main-page budget
+    rr = pd.DataFrame({'TEAM': RR_TEAM, 'MONTH': pd.to_datetime([m + '-01' for m in RR_BUDGET_ADJ]).date,
+                       'BUDGET_ARR': list(RR_BUDGET_ADJ.values())})
+    return pd.concat([tb, rr], ignore_index=True)
 
 @st.cache_data(ttl=3600)
 def load_budget():
