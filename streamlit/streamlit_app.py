@@ -13,7 +13,7 @@ st.set_page_config(page_title="Bookings Forecast", layout="wide")
 # ============================================================================
 st.sidebar.title("Bookings Forecast")
 page = st.sidebar.radio("Navigate", ["Forecast Overview", "Team Breakdown", "Target Practice", "Model Health",
-                                     "Pipeline Health (In Dev)"])
+                                     "Lead Source", "Pipeline Health (In Dev)"])
 
 # ============================================================================
 # Revenue Recovery (included on every page)
@@ -1568,6 +1568,263 @@ elif page == "Target Practice":
         no_fc = sorted(set(plan_team['TEAM']) - set(fc[fc['GRAIN'] == 'team']['SEGMENT']))
         if no_fc:
             st.warning("Plan teams with no ML forecast segment (outlook shows actuals only): " + ", ".join(no_fc))
+
+# ============================================================================
+# PAGE: LEAD SOURCE
+# Bookings, win/loss and open pipeline by lead source. Bookings use the same split-weighted logic as
+# load_actuals (so they reconcile to ex-RR actuals). Revenue Recovery is excluded throughout; the ML
+# comparison removes the RR plan and MANUAL_ADJ from the aggregate forecast to stay like for like.
+# Open/lost deals have no bookings ARR, so they are valued at COMMISSIONABLE_ARR.
+# ============================================================================
+elif page == "Lead Source":
+    st.title("Lead source")
+    st.caption("Bookings, win rates and open pipeline by lead source. Revenue Recovery is excluded on this page.")
+
+    SOURCES = ['Outbound', 'Inbound', 'Community', 'Channel', 'Internal Referral', 'External Referral',
+               'Other / Unknown']
+
+    @st.cache_data(ttl=3600)
+    def load_lead_source():
+        return session.sql("""
+            WITH fx AS (
+                SELECT CURRENCY_CODE AS currency, TO_CHAR(STARTING_DATE, 'YYYY-MM') AS month_key, 1 / EXCHANGE_RATE AS rate
+                FROM PROD_PROVISIONING.BUSINESS_CENTRAL.CURRENCY_EXCHANGE_RATE
+            ),
+            base AS (
+                SELECT d.OPP_ID, d.DEAL_STAGE, d.BOOKING, d.MONTH_CLOSED, d.LEAD_SOURCE_CATEGORY_2 AS CAT2,
+                       d.OPP_CREATED_DATE::DATE AS CREATED, d.ESTIMATED_CLOSE_DATE::DATE AS ECD, d.DAYS_OPP_TO_CLOSE,
+                       CASE WHEN d.LEAD_SOURCE_CATEGORY_1 IN ('Inbound', 'Website Plus') THEN 'Inbound'
+                            WHEN d.LEAD_SOURCE_CATEGORY_1 = 'Outbound' THEN 'Outbound'
+                            WHEN d.LEAD_SOURCE_CATEGORY_1 = 'Internal Referral' THEN 'Internal Referral'
+                            WHEN d.LEAD_SOURCE_CATEGORY_1 = 'External Referral' AND d.LEAD_SOURCE_CATEGORY_2 = 'Channel' THEN 'Channel'
+                            WHEN d.LEAD_SOURCE_CATEGORY_1 = 'External Referral' THEN 'External Referral'
+                            WHEN d.LEAD_SOURCE_CATEGORY_1 = 'Community' THEN 'Community'
+                            ELSE 'Other / Unknown' END AS SRC,
+                       IFF(d.DEAL_STAGE = 'Closed Won', d.BOOKINGS_ANNUALIZED_RECURRING_REVENUE, d.COMMISSIONABLE_ARR)
+                         / IFF(d.CURRENCY_CODE IN ('AUD', 'CAD', 'EUR'), f.rate, 1) * os.SPLIT_PERCENTAGE / 100 AS ARR
+                FROM PROD_PROVISIONING.FINANCE_SHARE.DEALS_DATA d
+                JOIN PROD_PROVISIONING.SALESFORCE.OPPORTUNITY_SPLIT os
+                    ON os.OPPORTUNITY_ID = d.OPP_ID AND os.OPPORTUNITY_SPLIT_TYPE = 'Commissionable ARR'
+                JOIN PROD_PROVISIONING.SALESFORCE.OPPORTUNITY o ON o.OPPORTUNITY_ID = d.OPP_ID
+                LEFT JOIN fx f ON f.currency = d.CURRENCY_CODE
+                    AND f.month_key = IFF(d.DEAL_STAGE = 'Closed Won', d.MONTH_CLOSED, TO_CHAR(CURRENT_DATE(), 'YYYY-MM'))
+                WHERE COALESCE(o.OPPORTUNITY_TYPE, '') <> 'Rate Reduction'
+                  AND os.EMPLOYEE_REPORTING_GROUP NOT IN ('Do Not Report', 'System Admin', 'Customer Success', 'Revenue Recovery')
+            ),
+            opp AS (
+                SELECT OPP_ID, ANY_VALUE(SRC) AS SRC, ANY_VALUE(CAT2) AS CAT2, MIN(CREATED) AS CREATED, MIN(ECD) AS ECD,
+                       ANY_VALUE(MONTH_CLOSED) AS MONTH_CLOSED, SUM(ARR) AS ARR, MAX(DAYS_OPP_TO_CLOSE) AS CYCLE_DAYS,
+                       CASE WHEN ANY_VALUE(DEAL_STAGE) = 'Closed Won' AND COALESCE(ANY_VALUE(BOOKING), '') <> 'Other' THEN 'won'
+                            WHEN ANY_VALUE(DEAL_STAGE) IN ('Closed Lost', 'Closed Won - Cancelled')
+                              OR ANY_VALUE(DEAL_STAGE) ILIKE 'Decline%' OR ANY_VALUE(DEAL_STAGE) ILIKE 'No Commitment%' THEN 'lost'
+                            WHEN ANY_VALUE(DEAL_STAGE) IN ('Qualification', 'Discovery', 'Proof', 'Negotiation') THEN 'open'
+                       END AS OUTCOME
+                FROM base GROUP BY 1
+            )
+            SELECT 'booked' AS KIND, SRC, TO_DATE(MONTH_CLOSED || '-01') AS MONTH, 'won' AS OUTCOME,
+                   COUNT(DISTINCT OPP_ID) AS N, SUM(ARR) AS ARR, NULL AS MED_CYCLE_DAYS
+            FROM base
+            WHERE DEAL_STAGE = 'Closed Won' AND MONTH_CLOSED >= '2023-01' AND MONTH_CLOSED <= TO_CHAR(CURRENT_DATE(), 'YYYY-MM')
+              AND COALESCE(BOOKING, '') <> 'Other' AND NOT (COALESCE(BOOKING, '') = '' AND ARR < 0)
+            GROUP BY 1, 2, 3, 4
+            UNION ALL
+            SELECT 'cohort', SRC, DATE_TRUNC('quarter', CREATED), OUTCOME, COUNT(*), SUM(ARR),
+                   MEDIAN(IFF(OUTCOME = 'won' AND CYCLE_DAYS >= 0, CYCLE_DAYS, NULL))
+            FROM opp WHERE OUTCOME IN ('won', 'lost') AND COALESCE(CAT2, '') <> 'Revenue Recovery'
+              AND CREATED >= '2023-01-01' AND CREATED < DATE_TRUNC('month', CURRENT_DATE())
+            GROUP BY 1, 2, 3, 4
+            UNION ALL
+            SELECT 'open', SRC, GREATEST(DATE_TRUNC('month', ECD), DATE_TRUNC('month', CURRENT_DATE())), 'open',
+                   COUNT(*), SUM(ARR), NULL
+            FROM opp WHERE OUTCOME = 'open' AND COALESCE(CAT2, '') <> 'Revenue Recovery'
+              AND ECD < DATEADD(month, 3, DATE_TRUNC('month', CURRENT_DATE()))
+            GROUP BY 1, 2, 3, 4
+        """).to_pandas()
+
+    with st.spinner("Loading lead source data..."):
+        ls = load_lead_source()
+    ls['MONTH'] = pd.to_datetime(ls['MONTH'])
+    ls[['N', 'ARR', 'MED_CYCLE_DAYS']] = ls[['N', 'ARR', 'MED_CYCLE_DAYS']].astype(float)
+    this_month = pd.Timestamp.today().normalize().replace(day=1)
+    this_q = this_month.to_period('Q').start_time
+
+    sel = st.multiselect("Lead sources", SOURCES, default=SOURCES, key='ls_sources')
+    ls = ls[ls['SRC'].isin(sel)]
+    src_scale = alt.Scale(domain=[s for s in SOURCES if s in sel])
+
+    booked = ls[ls['KIND'] == 'booked']
+    cohort = ls[ls['KIND'] == 'cohort']
+    open_p = ls[ls['KIND'] == 'open']
+
+    # ---- KPIs: YTD by source vs same period last year ----
+    ytd = booked[(booked['MONTH'].dt.year == this_month.year) & (booked['MONTH'] < this_month)]
+    ly = booked[(booked['MONTH'].dt.year == this_month.year - 1) & (booked['MONTH'] < this_month - pd.DateOffset(years=1))]
+    st.subheader(f"Bookings year to date (through {(this_month - pd.DateOffset(months=1)):%b %Y})")
+    ytd_by = ytd.groupby('SRC')['ARR'].sum()
+    ly_by = ly.groupby('SRC')['ARR'].sum()
+    cols = st.columns(min(len(sel), 4) or 1)
+    for i, s in enumerate([s for s in SOURCES if s in sel]):
+        cur, prev = ytd_by.get(s, 0.0), ly_by.get(s, 0.0)
+        cols[i % len(cols)].metric(s, f"${cur / 1e6:,.1f}M",
+                                   f"{cur / prev - 1:+.1%} YoY" if prev else None)
+
+    # ---- Monthly bookings by source ----
+    st.subheader("Monthly bookings by source")
+    st.caption("Split-weighted Closed Won bookings ARR, same rules as the Forecast Overview actuals (excluding RR). "
+               "The current month is partial.")
+    st.altair_chart(
+        alt.Chart(booked).mark_bar().encode(
+            x=alt.X('yearmonth(MONTH):T', title=None),
+            y=alt.Y('sum(ARR):Q', title='USD', axis=alt.Axis(format='$~s')),
+            color=alt.Color('SRC:N', title=None, scale=src_scale, legend=alt.Legend(orient='top')),
+            order=alt.Order('SRC:N'),
+            tooltip=[alt.Tooltip('yearmonth(MONTH):T', title='Month'), alt.Tooltip('SRC:N', title='Source'),
+                     alt.Tooltip('sum(ARR):Q', format='$,.0f', title='Bookings')]
+        ).properties(height=340)
+    )
+
+    yr = booked.assign(YEAR=booked['MONTH'].dt.year).pivot_table(index='SRC', columns='YEAR', values='ARR',
+                                                                 aggfunc='sum', fill_value=0.0)
+    yr = yr.reindex([s for s in SOURCES if s in yr.index])
+    yr.columns = [f"{c} YTD" if c == this_month.year else str(c) for c in yr.columns]
+    last_col = yr.columns[-1]
+    yr[f'Share of {last_col}'] = yr[last_col] / yr[last_col].sum() if yr[last_col].sum() else 0.0
+    yr.loc['Total'] = yr.sum()
+    fmt = {c: '${:,.0f}' for c in yr.columns}
+    fmt[f'Share of {last_col}'] = '{:.1%}'
+    st.dataframe(yr.style.format(fmt))
+
+    # ---- Win rates ----
+    st.subheader("Win rate by source")
+    st.caption("Won ÷ (won + lost) by quarter the opportunity was created. Lost = Closed Lost, Decline, No Commitment, "
+               "Closed Won - Cancelled; Duplicate, Invalid Vendor, Exempted, On Hold and Escalation are left out. "
+               "The last two quarters are still open and shown dashed; their rates will move.")
+    wr = cohort.pivot_table(index=['SRC', 'MONTH'], columns='OUTCOME', values='N', aggfunc='sum', fill_value=0.0)
+    wr = wr.reindex(columns=['won', 'lost'], fill_value=0.0).reset_index()
+    wr['WIN_RATE'] = wr['won'] / (wr['won'] + wr['lost'])
+    wr['MATURE'] = wr['MONTH'] < this_q - pd.DateOffset(months=3)
+    base_wr = alt.Chart(wr).encode(
+        x=alt.X('MONTH:T', title='Opportunity created (quarter)', axis=alt.Axis(format='%Y Q%q')),
+        y=alt.Y('WIN_RATE:Q', title='Win rate', axis=alt.Axis(format='%')),
+        color=alt.Color('SRC:N', title=None, scale=src_scale, legend=alt.Legend(orient='top')),
+        tooltip=[alt.Tooltip('MONTH:T', format='%Y Q%q', title='Created'), alt.Tooltip('SRC:N', title='Source'),
+                 alt.Tooltip('WIN_RATE:Q', format='.1%', title='Win rate'),
+                 alt.Tooltip('won:Q', format=',.0f', title='Won'), alt.Tooltip('lost:Q', format=',.0f', title='Lost')])
+    mature_end = this_q - pd.DateOffset(months=3)
+    st.altair_chart(
+        (base_wr.transform_filter(alt.datum.MONTH < mature_end.value / 1e6).mark_line(point=True)
+         + base_wr.transform_filter(alt.datum.MONTH >= (mature_end - pd.DateOffset(months=3)).value / 1e6)
+                  .mark_line(point=True, strokeDash=[4, 3]))
+        .properties(height=320)
+    )
+
+    # Trailing rates from the 8 most recent mature quarters drive the next-3-month estimate.
+    win_start = mature_end - pd.DateOffset(months=24)
+    hist = cohort[(cohort['MONTH'] >= win_start) & (cohort['MONTH'] < mature_end)]
+    h = hist.pivot_table(index='SRC', columns='OUTCOME', values='N', aggfunc='sum', fill_value=0.0) \
+            .reindex(columns=['won', 'lost'], fill_value=0.0)
+    h_arr = hist[hist['OUTCOME'] == 'won'].groupby('SRC')['ARR'].sum()
+    h_cycle = hist[hist['OUTCOME'] == 'won'].groupby('SRC')['MED_CYCLE_DAYS'].median()
+    stats = pd.DataFrame({
+        'Win rate': h['won'] / (h['won'] + h['lost']),
+        'Won': h['won'], 'Lost': h['lost'],
+        'ARR per win': h_arr / h['won'],
+        'Median days to close': h_cycle,
+    }).reindex([s for s in SOURCES if s in h.index])
+    st.caption(f"Trailing win rates use opportunities created {win_start:%b %Y} to "
+               f"{(mature_end - pd.DateOffset(days=1)):%b %Y} (8 mature quarters).")
+    st.dataframe(stats.style.format({'Win rate': '{:.1%}', 'Won': '{:,.0f}', 'Lost': '{:,.0f}',
+                                     'ARR per win': '${:,.0f}', 'Median days to close': '{:,.0f}'}, na_rep='—'))
+
+    # ---- Next 3 months: open pipeline x win rate vs ML ----
+    months3 = [this_month + pd.DateOffset(months=i) for i in range(3)]
+    st.subheader(f"Next 3 months: {months3[0]:%b %Y} to {months3[-1]:%b %Y}")
+    st.caption("Open opportunities (Qualification, Discovery, Proof, Negotiation) with an estimated close date before "
+               f"{(months3[-1] + pd.DateOffset(months=1)):%b 1, %Y}, valued at Commissionable ARR. Past-due opportunities "
+               "count in the current month. Expected = pipeline × trailing win rate. The ML forecast excludes the "
+               "Revenue Recovery plan and manual adjustments so it compares like for like.")
+    op = open_p.groupby(['SRC', 'MONTH'])[['N', 'ARR']].sum().reset_index()
+    op['WIN_RATE'] = op['SRC'].map(stats['Win rate']).fillna(0.0)
+    op['EXPECTED'] = op['ARR'] * op['WIN_RATE']
+    cur_booked = booked[booked['MONTH'] == this_month].groupby('SRC')['ARR'].sum()
+
+    by_src = op.groupby('SRC').agg(OPEN_OPPS=('N', 'sum'), PIPELINE=('ARR', 'sum'), EXPECTED=('EXPECTED', 'sum'))
+    by_src = by_src.reindex([s for s in SOURCES if s in sel]).fillna(0.0)
+    by_src['WIN_RATE'] = by_src.index.map(stats['Win rate'])
+    by_src['BOOKED_MTD'] = by_src.index.map(cur_booked).fillna(0.0)
+    by_src = by_src[['BOOKED_MTD', 'OPEN_OPPS', 'PIPELINE', 'WIN_RATE', 'EXPECTED']]
+    by_src.loc['Total'] = by_src.sum()
+    by_src.loc['Total', 'WIN_RATE'] = (by_src.loc['Total', 'EXPECTED'] / by_src.loc['Total', 'PIPELINE']
+                                       if by_src.loc['Total', 'PIPELINE'] else float('nan'))
+
+    agg_fc = forecast_df[forecast_df['GRAIN'] == 'aggregate'].copy()
+    agg_fc['MONTH'] = pd.to_datetime(agg_fc['PERIOD_DATE'].astype(str).str.strip('"')).dt.to_period('M').dt.to_timestamp()
+    agg_fc['MKEY'] = agg_fc['MONTH'].dt.strftime('%Y-%m')
+    agg_fc['ML_EX_RR'] = (agg_fc['PREDICTED_ARR'].astype(float) - agg_fc['MKEY'].map(rr_plan_month()).fillna(0.0)
+                          - agg_fc['MKEY'].map(MANUAL_ADJ).fillna(0.0))
+    ml = agg_fc[agg_fc['MONTH'].isin(months3)].set_index('MONTH')['ML_EX_RR']
+
+    exp_m = op.groupby('MONTH')['EXPECTED'].sum().reindex(months3, fill_value=0.0)
+    booked_m = pd.Series(0.0, index=months3)
+    booked_m[this_month] = cur_booked.sum()
+    total_exp = exp_m.sum() + booked_m.sum()
+    total_ml = ml.sum()
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Booked this month so far", f"${booked_m.sum() / 1e6:,.2f}M")
+    k2.metric("Expected from open pipeline", f"${exp_m.sum() / 1e6:,.2f}M")
+    k3.metric("ML forecast (ex RR)", f"${total_ml / 1e6:,.2f}M" if len(ml) else "—")
+    gap = total_ml - total_exp
+    k4.metric("Needed from new pipeline", f"${gap / 1e6:,.2f}M" if len(ml) else "—",
+              f"{gap / total_ml:.0%} of ML forecast" if len(ml) and total_ml else None, delta_color="off")
+
+    st.dataframe(by_src.style.format({'BOOKED_MTD': '${:,.0f}', 'OPEN_OPPS': '{:,.0f}', 'PIPELINE': '${:,.0f}',
+                                      'WIN_RATE': '{:.1%}', 'EXPECTED': '${:,.0f}'}, na_rep='—'))
+
+    month_rows = []
+    for m in months3:
+        month_rows += [{'MONTH': m, 'SERIES': 'Booked so far', 'ARR': booked_m[m]},
+                       {'MONTH': m, 'SERIES': 'Expected from open pipeline', 'ARR': exp_m[m]},
+                       {'MONTH': m, 'SERIES': 'Needed from new pipeline',
+                        'ARR': max(ml.get(m, 0.0) - booked_m[m] - exp_m[m], 0.0)}]
+    mdf = pd.DataFrame(month_rows)
+    series_order = ['Booked so far', 'Expected from open pipeline', 'Needed from new pipeline']
+    bars = alt.Chart(mdf).mark_bar().encode(
+        x=alt.X('yearmonth(MONTH):T', title=None),
+        y=alt.Y('ARR:Q', title='USD', axis=alt.Axis(format='$~s'), stack=True),
+        color=alt.Color('SERIES:N', title=None, sort=series_order, legend=alt.Legend(orient='top')),
+        order=alt.Order('ORDER:Q'),
+        tooltip=[alt.Tooltip('yearmonth(MONTH):T', title='Month'), alt.Tooltip('SERIES:N', title='Component'),
+                 alt.Tooltip('ARR:Q', format='$,.0f')]
+    ).transform_calculate(ORDER=f"indexof({series_order}, datum.SERIES)")
+    ml_df = pd.DataFrame({'MONTH': ml.index, 'ML': ml.values})
+    ticks = alt.Chart(ml_df).mark_tick(thickness=3, size=40, color='black').encode(
+        x='yearmonth(MONTH):T', y='ML:Q',
+        tooltip=[alt.Tooltip('yearmonth(MONTH):T', title='Month'), alt.Tooltip('ML:Q', format='$,.0f', title='ML forecast (ex RR)')])
+    st.altair_chart((bars + ticks).properties(height=320))
+    st.caption("Black tick = ML forecast (ex RR). Fast-cycle sources (Inbound, Community) book most deals "
+               "created in the same month, so a large 'needed from new pipeline' share is normal for them.")
+
+    with st.expander("Open pipeline by source and month"):
+        detail = op.copy()
+        detail['MONTH'] = detail['MONTH'].dt.strftime('%Y-%m')
+        st.dataframe(detail.rename(columns={'SRC': 'Source', 'MONTH': 'Close month', 'N': 'Open opps',
+                                            'ARR': 'Pipeline', 'WIN_RATE': 'Win rate', 'EXPECTED': 'Expected'})
+                     .style.format({'Open opps': '{:,.0f}', 'Pipeline': '${:,.0f}', 'Win rate': '{:.1%}',
+                                    'Expected': '${:,.0f}'}), hide_index=True)
+
+    with st.expander("Definitions"):
+        st.markdown(
+            "**Lead source** comes from DEALS_DATA.LEAD_SOURCE_CATEGORY_1/2:\n"
+            "- **Inbound:** Inbound and Website Plus (website, email, SPS events).\n"
+            "- **Outbound**, **Internal Referral** and **Community** as labelled.\n"
+            "- **Channel:** External Referral with category 2 = Channel.\n"
+            "- **External Referral:** all other External Referral (customer, logistics), excluding Revenue Recovery.\n"
+            "- **Other / Unknown:** everything else.\n\n"
+            "**Values.** Won deals use bookings ARR; open and lost deals use Commissionable ARR (bookings ARR is "
+            "zero until a deal is won). Split-weighted, FX-converted for AUD/CAD/EUR, excluding Rate Reduction and "
+            "the Do Not Report, System Admin, Customer Success and Revenue Recovery split teams.\n\n"
+            "**Win rates** are counts, not ARR: lost deals often have no amount filled in, which would overstate an "
+            "ARR-based win rate.")
 
 # ============================================================================
 # PAGE 5: PIPELINE HEALTH (IN DEV)
