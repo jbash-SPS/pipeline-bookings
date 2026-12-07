@@ -498,7 +498,7 @@ if page == "Forecast Overview":
     @st.cache_data(ttl=600)
     def load_pipeline_scored():
         # Same basis as bookings: Commissionable ARR split %, USD via latest BC FX, same exclusions
-        return session.sql(f"""
+        return session.sql("""
             WITH fx AS (
                 SELECT CURRENCY_CODE AS currency, 1 / EXCHANGE_RATE AS rate
                 FROM PROD_PROVISIONING.BUSINESS_CENTRAL.CURRENCY_EXCHANGE_RATE
@@ -1605,7 +1605,7 @@ elif page == "Lead Source":
 
     @st.cache_data(ttl=3600)
     def load_lead_source():
-        return session.sql("""
+        return session.sql(f"""
             WITH fx AS (
                 SELECT CURRENCY_CODE AS currency, TO_CHAR(STARTING_DATE, 'YYYY-MM') AS month_key, 1 / EXCHANGE_RATE AS rate
                 FROM PROD_PROVISIONING.BUSINESS_CENTRAL.CURRENCY_EXCHANGE_RATE
