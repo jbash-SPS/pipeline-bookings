@@ -1598,7 +1598,7 @@ elif page == "Target Practice":
 # Open/lost deals have no bookings ARR, so they are valued at COMMISSIONABLE_ARR.
 # ============================================================================
 elif page == "Lead Source":
-    st.title("Lead source")
+    st.title("Lead Source")
     st.caption("Bookings, win rates and open pipeline by lead source. Revenue Recovery is excluded on this page.")
 
     SOURCES = LEAD_SOURCES
@@ -1662,77 +1662,20 @@ elif page == "Lead Source":
     this_month = pd.Timestamp.today().normalize().replace(day=1)
     this_q = this_month.to_period('Q').start_time
 
-    sel = st.multiselect("Lead sources", SOURCES, default=SOURCES, key='ls_sources')
+    sel = st.multiselect("Filter lead sources", SOURCES, default=SOURCES, key='ls_sources')
+    if not sel:
+        st.info("Select at least one lead source.")
+        st.stop()
     ls = ls[ls['SRC'].isin(sel)]
-    src_scale = alt.Scale(domain=[s for s in SOURCES if s in sel])
+    order = [s for s in SOURCES if s in sel]
+    src_scale = alt.Scale(domain=order)
 
     booked = ls[ls['KIND'] == 'booked']
     cohort = ls[ls['KIND'] == 'cohort']
     open_p = ls[ls['KIND'] == 'open']
 
-    # ---- KPIs: YTD by source vs same period last year ----
-    ytd = booked[(booked['MONTH'].dt.year == this_month.year) & (booked['MONTH'] < this_month)]
-    ly = booked[(booked['MONTH'].dt.year == this_month.year - 1) & (booked['MONTH'] < this_month - pd.DateOffset(years=1))]
-    st.subheader(f"Bookings year to date (through {(this_month - pd.DateOffset(months=1)):%b %Y})")
-    ytd_by = ytd.groupby('SRC')['ARR'].sum()
-    ly_by = ly.groupby('SRC')['ARR'].sum()
-    cols = st.columns(min(len(sel), 4) or 1)
-    for i, s in enumerate([s for s in SOURCES if s in sel]):
-        cur, prev = ytd_by.get(s, 0.0), ly_by.get(s, 0.0)
-        cols[i % len(cols)].metric(s, f"${cur / 1e6:,.1f}M",
-                                   f"{cur / prev - 1:+.1%} YoY" if prev else None)
-
-    # ---- Monthly bookings by source ----
-    st.subheader("Monthly bookings by source")
-    st.caption("Split-weighted Closed Won bookings ARR, same rules as the Forecast Overview actuals (excluding RR). "
-               "The current month is partial.")
-    st.altair_chart(
-        alt.Chart(booked).mark_bar().encode(
-            x=alt.X('yearmonth(MONTH):T', title=None),
-            y=alt.Y('sum(ARR):Q', title='USD', axis=alt.Axis(format='$~s')),
-            color=alt.Color('SRC:N', title=None, scale=src_scale, legend=alt.Legend(orient='top')),
-            order=alt.Order('SRC:N'),
-            tooltip=[alt.Tooltip('yearmonth(MONTH):T', title='Month'), alt.Tooltip('SRC:N', title='Source'),
-                     alt.Tooltip('sum(ARR):Q', format='$,.0f', title='Bookings')]
-        ).properties(height=340)
-    )
-
-    yr = booked.assign(YEAR=booked['MONTH'].dt.year).pivot_table(index='SRC', columns='YEAR', values='ARR',
-                                                                 aggfunc='sum', fill_value=0.0)
-    yr = yr.reindex([s for s in SOURCES if s in yr.index])
-    yr.columns = [f"{c} YTD" if c == this_month.year else str(c) for c in yr.columns]
-    last_col = yr.columns[-1]
-    yr[f'Share of {last_col}'] = yr[last_col] / yr[last_col].sum() if yr[last_col].sum() else 0.0
-    yr.loc['Total'] = yr.sum()
-    fmt = {c: '${:,.0f}' for c in yr.columns}
-    fmt[f'Share of {last_col}'] = '{:.1%}'
-    st.dataframe(yr.style.format(fmt))
-
-    # ---- Win rates ----
-    st.subheader("Win rate by source")
-    st.caption("Won ÷ (won + lost) by quarter the opportunity was created. Lost = Closed Lost, Decline, No Commitment, "
-               "Closed Won - Cancelled; Duplicate, Invalid Vendor, Exempted, On Hold and Escalation are left out. "
-               "The last two quarters are still open and shown dashed; their rates will move.")
-    wr = cohort.pivot_table(index=['SRC', 'MONTH'], columns='OUTCOME', values='N', aggfunc='sum', fill_value=0.0)
-    wr = wr.reindex(columns=['won', 'lost'], fill_value=0.0).reset_index()
-    wr['WIN_RATE'] = wr['won'] / (wr['won'] + wr['lost'])
-    wr['MATURE'] = wr['MONTH'] < this_q - pd.DateOffset(months=3)
-    base_wr = alt.Chart(wr).encode(
-        x=alt.X('MONTH:T', title='Opportunity created (quarter)', axis=alt.Axis(format='%Y Q%q')),
-        y=alt.Y('WIN_RATE:Q', title='Win rate', axis=alt.Axis(format='%')),
-        color=alt.Color('SRC:N', title=None, scale=src_scale, legend=alt.Legend(orient='top')),
-        tooltip=[alt.Tooltip('MONTH:T', format='%Y Q%q', title='Created'), alt.Tooltip('SRC:N', title='Source'),
-                 alt.Tooltip('WIN_RATE:Q', format='.1%', title='Win rate'),
-                 alt.Tooltip('won:Q', format=',.0f', title='Won'), alt.Tooltip('lost:Q', format=',.0f', title='Lost')])
+    # Trailing win rates from the 8 most recent mature quarters (the last two created quarters are still open)
     mature_end = this_q - pd.DateOffset(months=3)
-    st.altair_chart(
-        (base_wr.transform_filter(alt.datum.MONTH < mature_end.value / 1e6).mark_line(point=True)
-         + base_wr.transform_filter(alt.datum.MONTH >= (mature_end - pd.DateOffset(months=3)).value / 1e6)
-                  .mark_line(point=True, strokeDash=[4, 3]))
-        .properties(height=320)
-    )
-
-    # Trailing rates from the 8 most recent mature quarters drive the next-3-month estimate.
     win_start = mature_end - pd.DateOffset(months=24)
     hist = cohort[(cohort['MONTH'] >= win_start) & (cohort['MONTH'] < mature_end)]
     h = hist.pivot_table(index='SRC', columns='OUTCOME', values='N', aggfunc='sum', fill_value=0.0) \
@@ -1744,79 +1687,170 @@ elif page == "Lead Source":
         'Won': h['won'], 'Lost': h['lost'],
         'ARR per win': h_arr / h['won'],
         'Median days to close': h_cycle,
-    }).reindex([s for s in SOURCES if s in h.index])
-    st.caption(f"Trailing win rates use opportunities created {win_start:%b %Y} to "
-               f"{(mature_end - pd.DateOffset(days=1)):%b %Y} (8 mature quarters).")
-    st.dataframe(stats.style.format({'Win rate': '{:.1%}', 'Won': '{:,.0f}', 'Lost': '{:,.0f}',
-                                     'ARR per win': '${:,.0f}', 'Median days to close': '{:,.0f}'}, na_rep='—'))
+    }).reindex([s for s in order if s in h.index])
 
-    # ---- Next 3 months: open pipeline x win rate vs ML ----
+    # Expected bookings by source and month: booked so far (this month) + open pipeline x trailing win rate
     months3 = [this_month + pd.DateOffset(months=i) for i in range(3)]
-    st.subheader(f"Next 3 months: {months3[0]:%b %Y} to {months3[-1]:%b %Y}")
-    st.caption("Open opportunities (Qualification, Discovery, Proof, Negotiation) with an estimated close date before "
-               f"{(months3[-1] + pd.DateOffset(months=1)):%b 1, %Y}, valued at Commissionable ARR. Past-due opportunities "
-               "count in the current month. Expected = pipeline × trailing win rate. The ML forecast excludes the "
-               "Revenue Recovery plan and manual adjustments so it compares like for like.")
     op = open_p.groupby(['SRC', 'MONTH'])[['N', 'ARR']].sum().reset_index()
     op['WIN_RATE'] = op['SRC'].map(stats['Win rate']).fillna(0.0)
     op['EXPECTED'] = op['ARR'] * op['WIN_RATE']
     cur_booked = booked[booked['MONTH'] == this_month].groupby('SRC')['ARR'].sum()
+    exp_tbl = op.pivot_table(index='SRC', columns='MONTH', values='EXPECTED', aggfunc='sum') \
+                .reindex(index=order, columns=months3).fillna(0.0)
+    exp_tbl[this_month] = exp_tbl[this_month] + cur_booked.reindex(order).fillna(0.0)
 
-    by_src = op.groupby('SRC').agg(OPEN_OPPS=('N', 'sum'), PIPELINE=('ARR', 'sum'), EXPECTED=('EXPECTED', 'sum'))
-    by_src = by_src.reindex([s for s in SOURCES if s in sel]).fillna(0.0)
-    by_src['WIN_RATE'] = by_src.index.map(stats['Win rate'])
-    by_src['BOOKED_MTD'] = by_src.index.map(cur_booked).fillna(0.0)
-    by_src = by_src[['BOOKED_MTD', 'OPEN_OPPS', 'PIPELINE', 'WIN_RATE', 'EXPECTED']]
-    by_src.loc['Total'] = by_src.sum()
-    by_src.loc['Total', 'WIN_RATE'] = (by_src.loc['Total', 'EXPECTED'] / by_src.loc['Total', 'PIPELINE']
-                                       if by_src.loc['Total', 'PIPELINE'] else float('nan'))
+    # Table — expected bookings, current month through 3 months out
+    show_exp = exp_tbl.copy()
+    show_exp.columns = [c.strftime('%Y-%m') for c in show_exp.columns]
+    show_exp['Total'] = show_exp.sum(axis=1)
+    show_exp.loc['Total'] = show_exp.sum(axis=0)
+    st.dataframe(show_exp.style.format("${:,.0f}"))
+    st.caption(f"Expected bookings = open pipeline closing that month × trailing win rate; {this_month:%b %Y} also "
+               "includes bookings closed so far this month. Revenue Recovery excluded.")
+
+    # Expected bookings vs ML forecast
+    st.subheader("Expected Bookings vs ML Forecast")
+    LS_PERIODS = {'This month': (0, 1), 'Next month': (1, 1), 'Next 3 months': (0, 3)}
+    period = st.radio("Period", list(LS_PERIODS), index=2, horizontal=True, key='ls_period')
+    start_off, n_months = LS_PERIODS[period]
+    pmonths = months3[start_off:start_off + n_months]
+    period_label = pmonths[0].strftime('%b %Y') if len(pmonths) == 1 else \
+        f"{pmonths[0]:%b %Y} - {pmonths[-1]:%b %Y}"
 
     agg_fc = forecast_df[forecast_df['GRAIN'] == 'aggregate'].copy()
     agg_fc['MONTH'] = pd.to_datetime(agg_fc['PERIOD_DATE'].astype(str).str.strip('"')).dt.to_period('M').dt.to_timestamp()
     agg_fc['MKEY'] = agg_fc['MONTH'].dt.strftime('%Y-%m')
     agg_fc['ML_EX_RR'] = (agg_fc['PREDICTED_ARR'].astype(float) - agg_fc['MKEY'].map(rr_plan_month()).fillna(0.0)
                           - agg_fc['MKEY'].map(MANUAL_ADJ).fillna(0.0))
-    ml = agg_fc[agg_fc['MONTH'].isin(months3)].set_index('MONTH')['ML_EX_RR']
+    ml = agg_fc.set_index('MONTH')['ML_EX_RR'].reindex(pmonths)
 
-    exp_m = op.groupby('MONTH')['EXPECTED'].sum().reindex(months3, fill_value=0.0)
-    booked_m = pd.Series(0.0, index=months3)
-    booked_m[this_month] = cur_booked.sum()
-    total_exp = exp_m.sum() + booked_m.sum()
-    total_ml = ml.sum()
-    k1, k2, k3, k4 = st.columns(4)
-    k1.metric("Booked this month so far", f"${booked_m.sum() / 1e6:,.2f}M")
-    k2.metric("Expected from open pipeline", f"${exp_m.sum() / 1e6:,.2f}M")
-    k3.metric("ML forecast (ex RR)", f"${total_ml / 1e6:,.2f}M" if len(ml) else "—")
-    gap = total_ml - total_exp
-    k4.metric("Needed from new pipeline", f"${gap / 1e6:,.2f}M" if len(ml) else "—",
-              f"{gap / total_ml:.0%} of ML forecast" if len(ml) and total_ml else None, delta_color="off")
+    pop = op[op['MONTH'].isin(pmonths)]
+    by_src = pop.groupby('SRC').agg(OPEN_OPPS=('N', 'sum'), PIPELINE=('ARR', 'sum'), EXPECTED=('EXPECTED', 'sum')) \
+                .reindex(order).fillna(0.0)
+    by_src['WIN_RATE'] = by_src.index.map(stats['Win rate'])
+    by_src['BOOKED'] = by_src.index.map(cur_booked).fillna(0.0) if this_month in pmonths else 0.0
+    by_src['TOTAL'] = by_src['BOOKED'] + by_src['EXPECTED']
+    by_src['SHARE'] = by_src['TOTAL'] / by_src['TOTAL'].sum() if by_src['TOTAL'].sum() else 0.0
+    by_src = by_src[['BOOKED', 'OPEN_OPPS', 'PIPELINE', 'WIN_RATE', 'EXPECTED', 'TOTAL', 'SHARE']]
+    tot = by_src.sum()
+    total_ml = ml.sum() if ml.notna().any() else float('nan')
+    needed = total_ml - tot['TOTAL']
 
-    st.dataframe(by_src.style.format({'BOOKED_MTD': '${:,.0f}', 'OPEN_OPPS': '{:,.0f}', 'PIPELINE': '${:,.0f}',
-                                      'WIN_RATE': '{:.1%}', 'EXPECTED': '${:,.0f}'}, na_rep='—'))
+    m1, m2, m3 = st.columns(3)
+    m1.metric(f"Booked + expected ({period_label})", f"${tot['TOTAL'] / 1e6:.1f}M")
+    m2.metric("ML forecast (ex RR)", f"${total_ml / 1e6:.1f}M" if pd.notna(total_ml) else "—")
+    m3.metric("Needed from new pipeline", f"${needed / 1e6:+.1f}M" if pd.notna(needed) else "—",
+              delta=f"{needed / total_ml:.0%} of ML forecast" if pd.notna(needed) and total_ml else None,
+              delta_color="off",
+              help="ML forecast minus booked and expected-from-pipeline: bookings that must come from "
+                   "deals not yet in the pipeline")
+    by_src.loc['Total'] = tot
+    by_src.loc['Total', 'WIN_RATE'] = tot['EXPECTED'] / tot['PIPELINE'] if tot['PIPELINE'] else float('nan')
+    by_src.loc['Total', 'SHARE'] = 1.0 if tot['TOTAL'] else float('nan')
+    st.dataframe(
+        by_src.rename(columns={'BOOKED': 'Booked so far', 'OPEN_OPPS': 'Open opps', 'PIPELINE': 'Open pipeline',
+                               'WIN_RATE': 'Win rate', 'EXPECTED': 'Expected from pipeline',
+                               'TOTAL': 'Booked + expected', 'SHARE': 'Share'})
+        .style.format({'Booked so far': '${:,.0f}', 'Open opps': '{:,.0f}', 'Open pipeline': '${:,.0f}',
+                       'Win rate': '{:.1%}', 'Expected from pipeline': '${:,.0f}', 'Booked + expected': '${:,.0f}',
+                       'Share': '{:.1%}'}, na_rep='—'))
+    st.caption("Open pipeline = Qualification, Discovery, Proof, Negotiation with an estimated close date in the period, "
+               "valued at Commissionable ARR; past-due opportunities count in the current month. The ML forecast "
+               "excludes the Revenue Recovery plan and manual adjustments so it compares like for like. Fast-cycle "
+               "sources (Inbound, Community) book most deals created in the same month, so a large 'needed from new "
+               "pipeline' share is normal.")
 
+    chart_src = st.selectbox("Monthly view", ['All selected sources'] + order, key='ls_chart_src')
+    srcs = order if chart_src == 'All selected sources' else [chart_src]
     month_rows = []
-    for m in months3:
-        month_rows += [{'MONTH': m, 'SERIES': 'Booked so far', 'ARR': booked_m[m]},
-                       {'MONTH': m, 'SERIES': 'Expected from open pipeline', 'ARR': exp_m[m]},
-                       {'MONTH': m, 'SERIES': 'Needed from new pipeline',
-                        'ARR': max(ml.get(m, 0.0) - booked_m[m] - exp_m[m], 0.0)}]
+    for m in pmonths:
+        b = cur_booked.reindex(srcs).fillna(0.0).sum() if m == this_month else 0.0
+        e = op[(op['MONTH'] == m) & op['SRC'].isin(srcs)]['EXPECTED'].sum()
+        month_rows += [{'MONTH': m, 'SERIES': 'Booked so far', 'ORDER': 0, 'ARR': b},
+                       {'MONTH': m, 'SERIES': 'Expected from open pipeline', 'ORDER': 1, 'ARR': e}]
+        if chart_src == 'All selected sources' and pd.notna(ml.get(m)):
+            month_rows.append({'MONTH': m, 'SERIES': 'Needed from new pipeline', 'ORDER': 2,
+                               'ARR': max(ml[m] - b - e, 0.0)})
     mdf = pd.DataFrame(month_rows)
-    series_order = ['Booked so far', 'Expected from open pipeline', 'Needed from new pipeline']
-    bars = alt.Chart(mdf).mark_bar().encode(
-        x=alt.X('yearmonth(MONTH):T', title=None),
-        y=alt.Y('ARR:Q', title='USD', axis=alt.Axis(format='$~s'), stack=True),
-        color=alt.Color('SERIES:N', title=None, sort=series_order, legend=alt.Legend(orient='top')),
+    layers = alt.Chart(mdf).mark_bar().encode(
+        x=alt.X('yearmonth(MONTH):T', title='Month'),
+        y=alt.Y('ARR:Q', title='ARR', axis=alt.Axis(format='$,.0s'), stack=True),
+        color=alt.Color('SERIES:N', title=None,
+                        sort=['Booked so far', 'Expected from open pipeline', 'Needed from new pipeline']),
         order=alt.Order('ORDER:Q'),
         tooltip=[alt.Tooltip('yearmonth(MONTH):T', title='Month'), alt.Tooltip('SERIES:N', title='Component'),
-                 alt.Tooltip('ARR:Q', format='$,.0f')]
-    ).transform_calculate(ORDER=f"indexof({series_order}, datum.SERIES)")
-    ml_df = pd.DataFrame({'MONTH': ml.index, 'ML': ml.values})
-    ticks = alt.Chart(ml_df).mark_tick(thickness=3, size=40, color='black').encode(
-        x='yearmonth(MONTH):T', y='ML:Q',
-        tooltip=[alt.Tooltip('yearmonth(MONTH):T', title='Month'), alt.Tooltip('ML:Q', format='$,.0f', title='ML forecast (ex RR)')])
-    st.altair_chart((bars + ticks).properties(height=320))
-    st.caption("Black tick = ML forecast (ex RR). Fast-cycle sources (Inbound, Community) book most deals "
-               "created in the same month, so a large 'needed from new pipeline' share is normal for them.")
+                 alt.Tooltip('ARR:Q', format='$,.0f')])
+    if chart_src == 'All selected sources':
+        ml_df = pd.DataFrame({'MONTH': ml.index, 'ML': ml.values}).dropna()
+        layers = layers + alt.Chart(ml_df).mark_tick(thickness=3, size=40, color='black').encode(
+            x='yearmonth(MONTH):T', y='ML:Q',
+            tooltip=[alt.Tooltip('yearmonth(MONTH):T', title='Month'),
+                     alt.Tooltip('ML:Q', format='$,.0f', title='ML forecast (ex RR)')])
+    st.altair_chart(layers.properties(height=320, title=f"{chart_src}: booked and expected bookings"))
+    if chart_src == 'All selected sources':
+        st.caption("Black tick = ML forecast (ex RR). The ML forecast is not split by lead source, so it is shown "
+                   "only for all selected sources.")
+
+    # Actual bookings — prior 12 complete months
+    st.subheader("Actual Bookings — Prior 12 Months")
+    a12 = booked[(booked['MONTH'] >= this_month - pd.DateOffset(months=12)) & (booked['MONTH'] < this_month)]
+    if len(a12) > 0:
+        actual_pivot = a12.pivot_table(index='SRC', columns='MONTH', values='ARR', aggfunc='sum').reindex(
+            [s for s in order if s in set(a12['SRC'])]).sort_index(axis=1)
+        actual_pivot.columns = [c.strftime('%Y-%m') for c in actual_pivot.columns]
+        actual_pivot['Total'] = actual_pivot.sum(axis=1)
+        actual_pivot.loc['Total'] = actual_pivot.sum(axis=0)
+        st.dataframe(actual_pivot.style.format("${:,.0f}", na_rep="—"))
+    else:
+        st.info("No closed-won bookings found for the selected lead sources in the prior 12 months.")
+
+    # Bookings by year
+    st.subheader("Bookings by Year")
+    yr = booked.assign(YEAR=booked['MONTH'].dt.year).pivot_table(index='SRC', columns='YEAR', values='ARR',
+                                                                 aggfunc='sum', fill_value=0.0)
+    yr = yr.reindex([s for s in order if s in yr.index])
+    ytd = booked[(booked['MONTH'].dt.year == this_month.year) & (booked['MONTH'] < this_month)].groupby('SRC')['ARR'].sum()
+    ly = booked[(booked['MONTH'].dt.year == this_month.year - 1)
+                & (booked['MONTH'] < this_month - pd.DateOffset(years=1))].groupby('SRC')['ARR'].sum()
+    yr.columns = [f"{c} YTD" if c == this_month.year else str(c) for c in yr.columns]
+    last_col = yr.columns[-1]
+    yr[f'Share of {last_col}'] = yr[last_col] / yr[last_col].sum() if yr[last_col].sum() else 0.0
+    yr['YTD vs last year'] = (ytd / ly - 1).reindex(yr.index)
+    yr.loc['Total'] = yr.sum()
+    yr.loc['Total', 'YTD vs last year'] = ytd.sum() / ly.sum() - 1 if ly.sum() else float('nan')
+    fmt = {c: '${:,.0f}' for c in yr.columns}
+    fmt[f'Share of {last_col}'] = '{:.1%}'
+    fmt['YTD vs last year'] = '{:+.1%}'
+    st.dataframe(yr.style.format(fmt, na_rep='—'))
+    st.caption(f"Split-weighted Closed Won bookings ARR, same rules as the Forecast Overview actuals (excluding RR). "
+               f"YTD vs last year compares complete months through {(this_month - pd.DateOffset(months=1)):%b} "
+               "with the same months a year earlier; the current month is excluded.")
+
+    # Win rates
+    st.subheader("Win Rates")
+    st.caption(f"Trailing win rates use opportunities created {win_start:%b %Y} to "
+               f"{(mature_end - pd.DateOffset(days=1)):%b %Y} (8 mature quarters) and drive the expected bookings above.")
+    st.dataframe(stats.style.format({'Win rate': '{:.1%}', 'Won': '{:,.0f}', 'Lost': '{:,.0f}',
+                                     'ARR per win': '${:,.0f}', 'Median days to close': '{:,.0f}'}, na_rep='—'))
+    wr = cohort.pivot_table(index=['SRC', 'MONTH'], columns='OUTCOME', values='N', aggfunc='sum', fill_value=0.0)
+    wr = wr.reindex(columns=['won', 'lost'], fill_value=0.0).reset_index()
+    wr['WIN_RATE'] = wr['won'] / (wr['won'] + wr['lost'])
+    base_wr = alt.Chart(wr).encode(
+        x=alt.X('MONTH:T', title='Opportunity created (quarter)', axis=alt.Axis(format='%Y Q%q')),
+        y=alt.Y('WIN_RATE:Q', title='Win rate', axis=alt.Axis(format='%')),
+        color=alt.Color('SRC:N', title=None, scale=src_scale, legend=alt.Legend(orient='top')),
+        tooltip=[alt.Tooltip('MONTH:T', format='%Y Q%q', title='Created'), alt.Tooltip('SRC:N', title='Source'),
+                 alt.Tooltip('WIN_RATE:Q', format='.1%', title='Win rate'),
+                 alt.Tooltip('won:Q', format=',.0f', title='Won'), alt.Tooltip('lost:Q', format=',.0f', title='Lost')])
+    st.altair_chart(
+        (base_wr.transform_filter(alt.datum.MONTH < mature_end.value / 1e6).mark_line(point=True)
+         + base_wr.transform_filter(alt.datum.MONTH >= (mature_end - pd.DateOffset(months=3)).value / 1e6)
+                  .mark_line(point=True, strokeDash=[4, 3]))
+        .properties(height=320, title="Win rate by quarter created")
+    )
+    st.caption("Won ÷ (won + lost). Lost = Closed Lost, Decline, No Commitment, Closed Won - Cancelled; Duplicate, "
+               "Invalid Vendor, Exempted, On Hold and Escalation are left out. The last two quarters are still open "
+               "and shown dashed; their rates will move.")
 
     with st.expander("Open pipeline by source and month"):
         detail = op.copy()
