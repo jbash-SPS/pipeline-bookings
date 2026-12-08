@@ -389,6 +389,34 @@ WINDOW_LABELS = {'w1': 'Days 1-7', 'w2': 'Days 8-14', 'w3': 'Days 15-21', 'w4': 
 today_dom = pd.Timestamp.today().day
 pacing_window = 'w1' if today_dom <= 7 else 'w2' if today_dom <= 14 else 'w3' if today_dom <= 21 else 'w4'
 
+
+def holiday_weight(day):
+    # Working-day weight for Month Pacing, from 2024-2026 bookings on US holidays vs an average weekday:
+    # ~0-20% of normal = off (New Year's Day, MLK, Memorial, July 4, Labor, Thanksgiving, Christmas);
+    # ~40-65% = half day (day after Thanksgiving, Christmas Eve). Weekend fixed-date holidays move to
+    # the observed Fri/Mon. Presidents Day, Good Friday and Juneteenth book like normal days.
+    d = pd.Timestamp(day).normalize()
+    y = d.year
+
+    def nth_weekday(month, weekday, n):
+        first = pd.Timestamp(y, month, 1)
+        return first + pd.Timedelta(days=(weekday - first.dayofweek) % 7 + 7 * (n - 1))
+
+    def observed(month, dom):
+        t = pd.Timestamp(y, month, dom)
+        return t - pd.Timedelta(days=1) if t.dayofweek == 5 else t + pd.Timedelta(days=1) if t.dayofweek == 6 else t
+
+    last_mon_may = pd.Timestamp(y, 5, 31) - pd.Timedelta(days=(pd.Timestamp(y, 5, 31).dayofweek - 0) % 7)
+    thanksgiving = nth_weekday(11, 3, 4)
+    off = {observed(1, 1), nth_weekday(1, 0, 3), last_mon_may, observed(7, 4), nth_weekday(9, 0, 1),
+           thanksgiving, observed(12, 25)}
+    half = {thanksgiving + pd.Timedelta(days=1), pd.Timestamp(y, 12, 24)}
+    if d in off:
+        return 0.0
+    if d in half:
+        return 0.5
+    return 1.0
+
 # Avg remaining same-month bookings NOT in open pipeline as of end of day N (new deals,
 # reopened/non-standard records). Same 2024-01..2026-10 backtest as PACING_RATES; forced
 # non-increasing (day 29+ averages skip February).
@@ -667,17 +695,18 @@ if page == "Forecast Overview":
             target_data = pd.concat([target_data, budget_line])
 
         # Historical bookings pattern: average cumulative share of the month's bookings by share of the
-        # month's business days (Mon-Fri) completed, 2024-01..2026-11 in 5% steps. Business days line up
-        # weekends and the month-end surge across months with 20-23 weekdays; holidays are not adjusted.
+        # month's working days completed, 2024-01..2026-11 in 5% steps. Working days = Mon-Fri weighted by
+        # holiday_weight() (holidays 0, half days 0.5), so weekends, holidays and the month-end surge line
+        # up across months.
         BD_PATTERN_X = [0.0, 0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50,
                         0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 0.95, 1.0]
-        BD_PATTERN_Y = [0.0, 0.0290, 0.0574, 0.0882, 0.1223, 0.1622, 0.2066, 0.2430, 0.2831, 0.3187, 0.3764,
-                        0.4318, 0.4726, 0.5164, 0.5620, 0.6156, 0.6719, 0.7268, 0.7991, 0.8734, 1.0]
+        BD_PATTERN_Y = [0.0, 0.0307, 0.0605, 0.0908, 0.1235, 0.1642, 0.2073, 0.2446, 0.2842, 0.3221, 0.3731,
+                        0.4252, 0.4703, 0.5124, 0.5542, 0.6132, 0.6736, 0.7289, 0.7931, 0.8728, 1.0]
 
         total_days = (month_end - month_start).days + 1
         pace_dates = pd.date_range(month_start, month_end, freq='D')
-        is_bd = (pace_dates.dayofweek < 5).astype(int)
-        total_bd = int(is_bd.sum())
+        is_bd = np.array([holiday_weight(d) if d.dayofweek < 5 else 0.0 for d in pace_dates])
+        total_bd = float(is_bd.sum())
         cum_bd = np.cumsum(is_bd)
         share_by_date = pd.Series(np.interp(cum_bd / total_bd, BD_PATTERN_X, BD_PATTERN_Y), index=pace_dates)
 
@@ -695,7 +724,7 @@ if page == "Forecast Overview":
         mtd_total = mtd['CUMULATIVE_ARR'].iloc[-1]
         days_elapsed = (today - month_start).days + 1
         days_in_month = total_days
-        bd_done = int(is_bd[:max(days_elapsed - 1, 0)].sum())
+        bd_done = float(is_bd[:max(days_elapsed - 1, 0)].sum())
         hist_pct_today = float(np.interp(bd_done / total_bd, BD_PATTERN_X, BD_PATTERN_Y)) if bd_done > 0 else \
             float(share_by_date.get(today.normalize(), 0.0))
         projected_finish = mtd_total / hist_pct_today if hist_pct_today > 0 else mtd_total
@@ -736,8 +765,9 @@ if page == "Forecast Overview":
         c5.metric("Projected Finish", f"${projected_finish/1e6:.2f}M",
                    delta=f"{projected_vs_target:+.1f}% vs forecast",
                    delta_color="normal",
-                   help=(f"Booked MTD ÷ historical share of the month booked after {bd_done} of {total_bd} business "
-                         f"days ({hist_pct_today:.1%}). Uses bookings to date only; Total Coverage adds pipeline."))
+                   help=(f"Booked MTD ÷ historical share of the month booked after {bd_done:g} of {total_bd:g} working "
+                         f"days ({hist_pct_today:.1%}); working days exclude weekends and holidays. Uses bookings to "
+                         f"date only; Total Coverage adds pipeline."))
 
         burn_chart = alt.Chart(burn_combined).mark_line(point=False).encode(
             x=alt.X('DATE:T', title='Day', axis=alt.Axis(format='%b %d')),
