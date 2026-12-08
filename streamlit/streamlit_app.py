@@ -702,13 +702,23 @@ if page == "Forecast Overview":
                         0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 0.95, 1.0]
         BD_PATTERN_Y = [0.0, 0.0307, 0.0605, 0.0908, 0.1235, 0.1642, 0.2073, 0.2446, 0.2842, 0.3221, 0.3731,
                         0.4252, 0.4703, 0.5124, 0.5542, 0.6132, 0.6736, 0.7289, 0.7931, 0.8728, 1.0]
+        # Same pattern split by quarter-end months (Mar/Jun/Sep book later) vs the rest. Leave-one-out backtest
+        # (35 months): the group curve cuts projection error from 50% of working days on (quarter-end months
+        # 8-9% -> 5-7%), but is noisier earlier, so the projection uses the all-months curve until half the
+        # month's working days are done, then the group curve.
+        QE_MONTHS = (3, 6, 9)
+        BD_PATTERN_Y_QE = [0.0, 0.0272, 0.0600, 0.0891, 0.1286, 0.1589, 0.1952, 0.2280, 0.2653, 0.3008, 0.3538,
+                           0.3984, 0.4368, 0.4760, 0.5100, 0.5634, 0.6223, 0.6778, 0.7510, 0.8367, 1.0]
+        BD_PATTERN_Y_REG = [0.0, 0.0320, 0.0607, 0.0913, 0.1217, 0.1659, 0.2115, 0.2504, 0.2908, 0.3294, 0.3810,
+                            0.4344, 0.4818, 0.5250, 0.5696, 0.6288, 0.6901, 0.7453, 0.8077, 0.8852, 1.0]
+        group_y = BD_PATTERN_Y_QE if month_start.month in QE_MONTHS else BD_PATTERN_Y_REG
 
         total_days = (month_end - month_start).days + 1
         pace_dates = pd.date_range(month_start, month_end, freq='D')
         is_bd = np.array([holiday_weight(d) if d.dayofweek < 5 else 0.0 for d in pace_dates])
         total_bd = float(is_bd.sum())
         cum_bd = np.cumsum(is_bd)
-        share_by_date = pd.Series(np.interp(cum_bd / total_bd, BD_PATTERN_X, BD_PATTERN_Y), index=pace_dates)
+        share_by_date = pd.Series(np.interp(cum_bd / total_bd, BD_PATTERN_X, group_y), index=pace_dates)
 
         # Build pattern pace line scaled to forecast target
         pace_data = pd.DataFrame({
@@ -725,18 +735,24 @@ if page == "Forecast Overview":
         days_elapsed = (today - month_start).days + 1
         days_in_month = total_days
         bd_done = float(is_bd[:max(days_elapsed - 1, 0)].sum())
-        hist_pct_today = float(np.interp(bd_done / total_bd, BD_PATTERN_X, BD_PATTERN_Y)) if bd_done > 0 else \
-            float(share_by_date.get(today.normalize(), 0.0))
+        done_frac = bd_done / total_bd if bd_done > 0 else float(cum_bd[min(days_elapsed, len(cum_bd)) - 1]) / total_bd
+        proj_curve = BD_PATTERN_Y if done_frac < 0.5 else group_y
+        curve_label = 'all months' if done_frac < 0.5 else \
+            ('quarter-end months' if month_start.month in QE_MONTHS else 'non-quarter-end months')
+        hist_pct_today = float(np.interp(done_frac, BD_PATTERN_X, proj_curve))
         projected_finish = mtd_total / hist_pct_today if hist_pct_today > 0 else mtd_total
         projected_vs_target = (projected_finish / forecast_target - 1) * 100
         remaining_to_target = forecast_target - mtd_total
 
-        # Projected finish line follows the same business-day pattern, from today's MTD to month-end
+        # Projected finish line: from today's MTD to the projected finish, shaped by this month's pattern
         if today <= month_end:
+            g_now = float(np.interp(done_frac, BD_PATTERN_X, group_y))
             future = share_by_date[share_by_date.index > today]
+            span = max(1.0 - g_now, 1e-9)
             proj_data = pd.DataFrame({
                 'DATE': [today] + list(future.index),
-                'ARR': [mtd_total] + [max(mtd_total, projected_finish * s) for s in future.values],
+                'ARR': [mtd_total] + [mtd_total + (projected_finish - mtd_total) * max(s - g_now, 0.0) / span
+                                      for s in future.values],
                 'TYPE': 'Projected Finish'
             })
             burn_combined = pd.concat([burn_combined, proj_data])
@@ -766,8 +782,8 @@ if page == "Forecast Overview":
                    delta=f"{projected_vs_target:+.1f}% vs forecast",
                    delta_color="normal",
                    help=(f"Booked MTD ÷ historical share of the month booked after {bd_done:g} of {total_bd:g} working "
-                         f"days ({hist_pct_today:.1%}); working days exclude weekends and holidays. Uses bookings to "
-                         f"date only; Total Coverage adds pipeline."))
+                         f"days ({hist_pct_today:.1%}, {curve_label} pattern); working days exclude weekends and holidays. Uses "
+                         f"bookings to date only; Total Coverage adds pipeline."))
 
         burn_chart = alt.Chart(burn_combined).mark_line(point=False).encode(
             x=alt.X('DATE:T', title='Day', axis=alt.Axis(format='%b %d')),
