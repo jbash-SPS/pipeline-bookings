@@ -2073,6 +2073,7 @@ elif page == "Pipeline Health (In Dev)":
                 SELECT o.M,
                        SUM(o.IS_OPP) AS OPEN_OPPS,
                        SUM(IFF(o.IS_OPP = 1, l.AMT, 0)) AS OPEN_PIPELINE_ARR,
+                       MEDIAN(IFF(o.IS_OPP = 1 AND l.AMT > 0, l.AMT, NULL)) AS MEDIAN_OPP_SIZE,
                        SUM(IFF(o.IS_OPP = 0 AND DATEDIFF(day, l.CREATED, o.M) <= 270 AND l.IS_COMMUNITY = 0, 1, 0)) AS LEADS_270D,
                        SUM(IFF(o.IS_OPP = 0 AND DATEDIFF(day, l.CREATED, o.M) <= 270 AND l.IS_COMMUNITY = 1, 1, 0)) AS COMMUNITY_LEADS_270D,
                        SUM(IFF(o.IS_OPP = 1 AND DATEDIFF(day, l.CREATED, o.M) <= 270, 1, 0)) AS OPPS_270D
@@ -2080,7 +2081,8 @@ elif page == "Pipeline Health (In Dev)":
                 GROUP BY 1
             ),
             bk AS (
-                SELECT TO_DATE(MONTH_CLOSED || '-01') AS M, SUM(BK) AS BOOKINGS_ARR, COUNT(*) AS WON_DEALS
+                SELECT TO_DATE(MONTH_CLOSED || '-01') AS M, SUM(BK) AS BOOKINGS_ARR, COUNT(*) AS WON_DEALS,
+                       MEDIAN(BK) AS MEDIAN_WON_SIZE
                 FROM (SELECT OPP_ID, ANY_VALUE(MONTH_CLOSED) AS MONTH_CLOSED, MAX(BK) AS BK
                       FROM c WHERE CLS = 'KEEP' AND SRC IN (__SRC_IN__) AND BOOKING = 'Booking' AND OPP_ID IS NOT NULL GROUP BY 1)
                 WHERE MONTH_CLOSED >= '2019-01' AND MONTH_CLOSED <= TO_CHAR(CURRENT_DATE(), 'YYYY-MM')
@@ -2103,7 +2105,7 @@ elif page == "Pipeline Health (In Dev)":
                 GROUP BY 1
             )
             SELECT p.M AS MONTH, p.OPEN_OPPS, p.OPEN_PIPELINE_ARR, p.LEADS_270D, p.COMMUNITY_LEADS_270D,
-                   p.OPPS_270D, r.PIPELINE_REPS, b.BOOKINGS_ARR, b.WON_DEALS
+                   p.OPPS_270D, r.PIPELINE_REPS, b.BOOKINGS_ARR, b.WON_DEALS, p.MEDIAN_OPP_SIZE, b.MEDIAN_WON_SIZE
             FROM pipe p
             LEFT JOIN reps r ON r.M = p.M
             LEFT JOIN bk b ON b.M = p.M
@@ -2119,14 +2121,15 @@ elif page == "Pipeline Health (In Dev)":
 
     ph['MONTH'] = pd.to_datetime(ph['MONTH'])
     num_cols = ['OPEN_OPPS', 'OPEN_PIPELINE_ARR', 'LEADS_270D', 'COMMUNITY_LEADS_270D', 'OPPS_270D',
-                'PIPELINE_REPS', 'BOOKINGS_ARR', 'WON_DEALS']
+                'PIPELINE_REPS', 'BOOKINGS_ARR', 'WON_DEALS', 'MEDIAN_OPP_SIZE', 'MEDIAN_WON_SIZE']
     ph[num_cols] = ph[num_cols].astype(float)
     ph = ph.sort_values('MONTH').reset_index(drop=True)
     this_month = pd.Timestamp.today().normalize().replace(day=1)
     # Bookings for the current month are partial; next-quarter bookings need 3 complete months ahead.
-    ph.loc[ph['MONTH'] >= this_month, ['BOOKINGS_ARR', 'WON_DEALS']] = float('nan')
+    ph.loc[ph['MONTH'] >= this_month, ['BOOKINGS_ARR', 'WON_DEALS', 'MEDIAN_WON_SIZE']] = float('nan')
     ph['NEXT_Q_BOOKINGS'] = ph['BOOKINGS_ARR'][::-1].rolling(3, min_periods=3).sum()[::-1]
     ph['AVG_OPP_SIZE'] = ph['OPEN_PIPELINE_ARR'] / ph['OPEN_OPPS']
+    ph['AVG_WON_SIZE'] = ph['BOOKINGS_ARR'] / ph['WON_DEALS']
     ph['PIPELINE_PER_REP'] = ph['OPEN_PIPELINE_ARR'] / ph['PIPELINE_REPS']
     ph['COVERAGE'] = ph['NEXT_Q_BOOKINGS'] / ph['OPEN_PIPELINE_ARR']
 
@@ -2212,14 +2215,31 @@ elif page == "Pipeline Health (In Dev)":
         )
     with right:
         st.subheader("Average open opportunity size")
+        opp_sz = ph[['MONTH', 'AVG_OPP_SIZE', 'MEDIAN_OPP_SIZE']].melt('MONTH', var_name='STAT', value_name='USD') \
+            .dropna().replace({'STAT': {'AVG_OPP_SIZE': 'Average', 'MEDIAN_OPP_SIZE': 'Median'}})
         st.altair_chart(
-            alt.Chart(ph).mark_line().encode(
+            alt.Chart(opp_sz).mark_line().encode(
                 x=alt.X('MONTH:T', title=None),
-                y=alt.Y('AVG_OPP_SIZE:Q', title='USD', axis=alt.Axis(format='$,.0f'), scale=alt.Scale(zero=False)),
-                tooltip=[alt.Tooltip('MONTH:T', format='%b %Y', title='Month'),
-                         alt.Tooltip('AVG_OPP_SIZE:Q', format='$,.0f', title='Avg open opp')]
+                y=alt.Y('USD:Q', title='USD', axis=alt.Axis(format='$,.0f'), scale=alt.Scale(zero=False)),
+                color=alt.Color('STAT:N', title=None, legend=alt.Legend(orient='top'), sort=['Average', 'Median']),
+                tooltip=[alt.Tooltip('MONTH:T', format='%b %Y', title='Month'), alt.Tooltip('STAT:N', title='Stat'),
+                         alt.Tooltip('USD:Q', format='$,.0f', title='Open opp size')]
             ).properties(height=260)
         )
+        st.caption("Median uses open opportunities with an amount entered (many open opps are still $0).")
+        st.subheader("Average won deal size")
+        won_sz = ph[['MONTH', 'AVG_WON_SIZE', 'MEDIAN_WON_SIZE']].melt('MONTH', var_name='STAT', value_name='USD') \
+            .dropna().replace({'STAT': {'AVG_WON_SIZE': 'Average', 'MEDIAN_WON_SIZE': 'Median'}})
+        st.altair_chart(
+            alt.Chart(won_sz).mark_line().encode(
+                x=alt.X('MONTH:T', title=None),
+                y=alt.Y('USD:Q', title='USD', axis=alt.Axis(format='$,.0f'), scale=alt.Scale(zero=False)),
+                color=alt.Color('STAT:N', title=None, legend=alt.Legend(orient='top'), sort=['Average', 'Median']),
+                tooltip=[alt.Tooltip('MONTH:T', format='%b %Y', title='Month'), alt.Tooltip('STAT:N', title='Stat'),
+                         alt.Tooltip('USD:Q', format='$,.0f', title='Won deal size')]
+            ).properties(height=260)
+        )
+        st.caption("Won deal size = legitimate won bookings ARR per deal closed in the month (current month left off).")
 
     # ---- Reps and productivity ----
     left, right = st.columns(2)
