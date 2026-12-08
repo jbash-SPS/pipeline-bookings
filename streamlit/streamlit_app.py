@@ -733,13 +733,11 @@ if page == "Forecast Overview":
         c4.metric("Total Coverage", f"${total_coverage/1e6:.2f}M",
                    delta=f"{gap_pct:+.1f}% vs forecast",
                    delta_color="normal")
-        if budget_target:
-            budget_gap_pct = (total_coverage - budget_target) / budget_target * 100
-            c5.metric("Budget", f"${budget_target/1e6:.2f}M",
-                       delta=f"{budget_gap_pct:+.1f}% coverage",
-                       delta_color="normal")
-        else:
-            c5.metric("Forecast Target", f"${forecast_target/1e6:.2f}M")
+        c5.metric("Projected Finish", f"${projected_finish/1e6:.2f}M",
+                   delta=f"{projected_vs_target:+.1f}% vs forecast",
+                   delta_color="normal",
+                   help=(f"Booked MTD ÷ historical share of the month booked after {bd_done} of {total_bd} business "
+                         f"days ({hist_pct_today:.1%}). Uses bookings to date only; Total Coverage adds pipeline."))
 
         burn_chart = alt.Chart(burn_combined).mark_line(point=False).encode(
             x=alt.X('DATE:T', title='Day', axis=alt.Axis(format='%b %d')),
