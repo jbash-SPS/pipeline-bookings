@@ -2213,6 +2213,16 @@ elif page == "Pipeline Health (In Dev)":
                          alt.Tooltip('OPEN_OPPS:Q', format=',.0f', title='Open opps')]
             ).properties(height=260)
         )
+        st.subheader("Closed won count")
+        st.altair_chart(
+            alt.Chart(ph.dropna(subset=['WON_DEALS'])).mark_line().encode(
+                x=alt.X('MONTH:T', title=None),
+                y=alt.Y('WON_DEALS:Q', title='Closed won deals', scale=alt.Scale(zero=False)),
+                tooltip=[alt.Tooltip('MONTH:T', format='%b %Y', title='Month'),
+                         alt.Tooltip('WON_DEALS:Q', format=',.0f', title='Closed won')]
+            ).properties(height=260)
+        )
+        st.caption("Legitimate won deals closed in the month (current month left off).")
     with right:
         st.subheader("Average open opportunity size")
         opp_sz = ph[['MONTH', 'AVG_OPP_SIZE', 'MEDIAN_OPP_SIZE']].melt('MONTH', var_name='STAT', value_name='USD') \
