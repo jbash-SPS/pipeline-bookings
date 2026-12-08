@@ -784,6 +784,8 @@ if page == "Forecast Overview":
                    help=(f"Booked MTD ÷ historical share of the month booked after {bd_done:g} of {total_bd:g} working "
                          f"days ({hist_pct_today:.1%}, {curve_label} pattern); working days exclude weekends and holidays. Uses "
                          f"bookings to date only; Total Coverage adds pipeline."))
+        proj_gap = projected_finish - forecast_target
+        c5.markdown(f":{'green' if proj_gap >= 0 else 'red'}[{'+' if proj_gap >= 0 else '-'}\\${abs(proj_gap)/1e6:.2f}M vs forecast]")
 
         burn_chart = alt.Chart(burn_combined).mark_line(point=False).encode(
             x=alt.X('DATE:T', title='Day', axis=alt.Axis(format='%b %d')),
