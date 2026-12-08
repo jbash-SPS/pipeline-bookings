@@ -2147,24 +2147,32 @@ elif page == "Pipeline Health (In Dev)":
     k3.metric("Average open opp", f"${latest['AVG_OPP_SIZE']:,.0f}", _yoy('AVG_OPP_SIZE'))
     k4.metric("Pipeline per rep", f"${latest['PIPELINE_PER_REP'] / 1e3:,.0f}K", _yoy('PIPELINE_PER_REP'))
 
-    # ---- Open pipeline value vs next-quarter bookings ----
-    st.subheader("Open pipeline vs next-quarter bookings")
+    # ---- Open pipeline value vs closed won bookings ----
+    st.subheader("Open pipeline vs closed won bookings")
     st.caption("Open pipeline = legitimate opportunities in Qualification, Discovery, Proof or Negotiation on the 1st "
-               "of the month, valued at current opportunity amount (USD). Next-quarter bookings = legitimate won "
-               "bookings ARR closed in that month and the following two.")
-    val_long = ph[['MONTH', 'OPEN_PIPELINE_ARR', 'NEXT_Q_BOOKINGS']].melt(
-        'MONTH', var_name='SERIES', value_name='ARR').dropna()
+               "of the month, valued at current opportunity amount (USD). Closed won = legitimate won bookings ARR "
+               "closed in that month. Closing rate = closed won ÷ open pipeline. The current month is left off "
+               "until it is complete.")
+    val = ph[['MONTH', 'OPEN_PIPELINE_ARR', 'BOOKINGS_ARR']].copy()
+    val['CLOSING_RATE'] = val['BOOKINGS_ARR'] / val['OPEN_PIPELINE_ARR']
+    val_long = val.melt(['MONTH', 'CLOSING_RATE'], var_name='SERIES', value_name='ARR').dropna(subset=['ARR'])
     val_long['SERIES'] = val_long['SERIES'].map({'OPEN_PIPELINE_ARR': 'Open pipeline',
-                                                 'NEXT_Q_BOOKINGS': 'Next-quarter bookings'})
+                                                 'BOOKINGS_ARR': 'Closed won bookings'})
     st.altair_chart(
         alt.Chart(val_long).mark_line(point=False).encode(
             x=alt.X('MONTH:T', title=None),
             y=alt.Y('ARR:Q', title='USD', axis=alt.Axis(format='$~s')),
-            color=alt.Color('SERIES:N', title=None, legend=alt.Legend(orient='top')),
+            color=alt.Color('SERIES:N', title=None, legend=alt.Legend(orient='top'),
+                            sort=['Open pipeline', 'Closed won bookings']),
             tooltip=[alt.Tooltip('MONTH:T', format='%b %Y', title='Month'), alt.Tooltip('SERIES:N', title='Series'),
-                     alt.Tooltip('ARR:Q', format='$,.0f')]
+                     alt.Tooltip('ARR:Q', format='$,.0f'),
+                     alt.Tooltip('CLOSING_RATE:Q', format='.1%', title='Closing rate')]
         ).properties(height=320)
     )
+    recent = val.dropna(subset=['BOOKINGS_ARR']).tail(12)
+    if len(recent):
+        st.caption(f"Last 12 complete months: {recent['BOOKINGS_ARR'].sum() / recent['OPEN_PIPELINE_ARR'].sum():.1%} "
+                   "of open pipeline value closed won each month on average.")
 
     # ---- Open deal counts by phase ----
     st.subheader("Open deals created in the last 270 days")
