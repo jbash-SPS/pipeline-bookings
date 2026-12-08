@@ -666,42 +666,49 @@ if page == "Forecast Overview":
             })
             target_data = pd.concat([target_data, budget_line])
 
-        # Historical bookings pattern (average cumulative % by day-of-month, 2024-2026)
-        HIST_PATTERN = {
-            1: 0.0212, 2: 0.0401, 3: 0.0659, 4: 0.0848, 5: 0.1084,
-            6: 0.1314, 7: 0.1578, 8: 0.1801, 9: 0.2036, 10: 0.2336,
-            11: 0.2633, 12: 0.2857, 13: 0.3146, 14: 0.3397, 15: 0.3696,
-            16: 0.3991, 17: 0.4296, 18: 0.4603, 19: 0.4920, 20: 0.5248,
-            21: 0.5576, 22: 0.5902, 23: 0.6223, 24: 0.6554, 25: 0.6898,
-            26: 0.7326, 27: 0.7924, 28: 0.8377, 29: 0.8728, 30: 0.9446, 31: 1.0
-        }
+        # Historical bookings pattern: average cumulative share of the month's bookings by share of the
+        # month's business days (Mon-Fri) completed, 2024-01..2026-11 in 5% steps. Business days line up
+        # weekends and the month-end surge across months with 20-23 weekdays; holidays are not adjusted.
+        BD_PATTERN_X = [0.0, 0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50,
+                        0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 0.95, 1.0]
+        BD_PATTERN_Y = [0.0, 0.0290, 0.0574, 0.0882, 0.1223, 0.1622, 0.2066, 0.2430, 0.2831, 0.3187, 0.3764,
+                        0.4318, 0.4726, 0.5164, 0.5620, 0.6156, 0.6719, 0.7268, 0.7991, 0.8734, 1.0]
 
-        # Build pattern pace line scaled to forecast target
         total_days = (month_end - month_start).days + 1
         pace_dates = pd.date_range(month_start, month_end, freq='D')
+        is_bd = (pace_dates.dayofweek < 5).astype(int)
+        total_bd = int(is_bd.sum())
+        cum_bd = np.cumsum(is_bd)
+        share_by_date = pd.Series(np.interp(cum_bd / total_bd, BD_PATTERN_X, BD_PATTERN_Y), index=pace_dates)
+
+        # Build pattern pace line scaled to forecast target
         pace_data = pd.DataFrame({
             'DATE': pace_dates,
-            'ARR': [forecast_target * HIST_PATTERN.get(i + 1, 1.0) for i in range(len(pace_dates))],
+            'ARR': forecast_target * share_by_date.values,
             'TYPE': 'Bookings Pattern'
         })
 
         burn_combined = pd.concat([burnup, target_data, pace_data])
 
-        # Projected finish: MTD / historical_pct_at_today = implied month-end total
+        # Projected finish: MTD / historical share after the business days completed through yesterday
+        # (today is still in progress). On the first business day, fall back to the share through today.
         mtd_total = mtd['CUMULATIVE_ARR'].iloc[-1]
         days_elapsed = (today - month_start).days + 1
         days_in_month = total_days
-        hist_pct_today = HIST_PATTERN.get(days_elapsed, days_elapsed / days_in_month)
+        bd_done = int(is_bd[:max(days_elapsed - 1, 0)].sum())
+        hist_pct_today = float(np.interp(bd_done / total_bd, BD_PATTERN_X, BD_PATTERN_Y)) if bd_done > 0 else \
+            float(share_by_date.get(today.normalize(), 0.0))
         projected_finish = mtd_total / hist_pct_today if hist_pct_today > 0 else mtd_total
         projected_vs_target = (projected_finish / forecast_target - 1) * 100
         remaining_to_target = forecast_target - mtd_total
 
-        # Add projected finish line to chart (from today to month-end)
+        # Projected finish line follows the same business-day pattern, from today's MTD to month-end
         if today <= month_end:
+            future = share_by_date[share_by_date.index > today]
             proj_data = pd.DataFrame({
-                'DATE': [today, month_end],
-                'ARR': [mtd_total, projected_finish],
-                'TYPE': ['Projected Finish', 'Projected Finish']
+                'DATE': [today] + list(future.index),
+                'ARR': [mtd_total] + [max(mtd_total, projected_finish * s) for s in future.values],
+                'TYPE': 'Projected Finish'
             })
             burn_combined = pd.concat([burn_combined, proj_data])
 
