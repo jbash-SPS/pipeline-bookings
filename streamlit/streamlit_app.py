@@ -2153,7 +2153,7 @@ elif page == "Pipeline Health (In Dev)":
                "of the month, valued at current opportunity amount (USD). Closed won = legitimate won bookings ARR "
                "closed in that month. Closing rate = closed won ÷ open pipeline. The current month is left off "
                "until it is complete.")
-    val = ph[['MONTH', 'OPEN_PIPELINE_ARR', 'BOOKINGS_ARR']].copy()
+    val = ph.loc[ph['MONTH'] >= this_month - pd.DateOffset(years=4), ['MONTH', 'OPEN_PIPELINE_ARR', 'BOOKINGS_ARR']].copy()
     val['CLOSING_RATE'] = val['BOOKINGS_ARR'] / val['OPEN_PIPELINE_ARR']
     val_long = val.melt(['MONTH', 'CLOSING_RATE'], var_name='SERIES', value_name='ARR').dropna(subset=['ARR'])
     val_long['SERIES'] = val_long['SERIES'].map({'OPEN_PIPELINE_ARR': 'Open pipeline',
