@@ -35,7 +35,7 @@ MANUAL_ADJ_TEAM = 'Manual Adjustment'
 RR_BUDGET_ADJ = {'2026-11': 1_000_000.0, '2026-12': 1_880_000.0}
 # Lead source groups shared by the Lead Source and Pipeline Health pages (DEALS_DATA.LEAD_SOURCE_CATEGORY_1/2)
 LEAD_SOURCES = ['Outbound', 'Inbound', 'Community', 'Channel', 'Internal Referral', 'External Referral',
-                'Campaign / Add-on', 'Unknown']
+                'Campaign / Add-on']
 
 def lead_source_sql(a='d'):
     return f"""CASE WHEN {a}.LEAD_SOURCE_CATEGORY_1 IN ('Inbound', 'Website Plus') THEN 'Inbound'
@@ -1883,7 +1883,7 @@ elif page == "Lead Source":
             "- **External Referral:** all other External Referral (customer, logistics), excluding Revenue Recovery.\n"
             "- **Campaign / Add-on:** lead source 'Other' — campaign-driven add-on sales to existing customers "
             "(Additional Username Campaign through 2024, VDR Solution, PDF Order Automation, Analytics master contracts).\n"
-            "- **Unknown:** lead source Unknown or blank.\n\n"
+            "- **Unknown / blank** lead sources are excluded (about $24K of 2026 bookings).\n\n"
             "**Values.** Won deals use bookings ARR; open and lost deals use Commissionable ARR (bookings ARR is "
             "zero until a deal is won). Split-weighted, FX-converted for AUD/CAD/EUR, excluding Rate Reduction and "
             "the Do Not Report, System Admin, Customer Success and Revenue Recovery split teams.\n\n"
