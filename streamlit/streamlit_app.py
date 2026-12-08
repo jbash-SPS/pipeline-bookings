@@ -363,6 +363,45 @@ st.sidebar.caption(f"Last run: {run_date}")
 st.sidebar.caption("Revenue Recovery forecasting utilizes Finance forecasting at this time, due to lack of available historic data.")
 
 # ============================================================================
+# Month pacing (shared by Forecast Overview and Lead Source)
+# ============================================================================
+AGE_CLOSE_RATES = {'0-14d': 0.89, '15-30d': 0.80, '31-90d': 0.61, '91-180d': 0.39, '180d+': 0.31}
+
+# Share of open pipeline ARR that books in the CURRENT month, by day-of-month window x close-date
+# bucket x deal age. Backtested 2024-01..2026-10 by rebuilding pipeline as-of each day from
+# LEAD_OPPORTUNITY_STATUS_HISTORY (open stages) + OPPORTUNITY_FIELD_HISTORY (CloseDate as-of).
+# Captures in-month rep book updates: pushes out, losses, past-due resets and pull-ins.
+PACING_RATES = {
+    'w1': {'This Month': {'0-14d': 0.446, '15-30d': 0.354, '31-90d': 0.251, '91-180d': 0.196, '180d+': 0.204},
+           'Past Due':   {'0-14d': 0.289, '15-30d': 0.314, '31-90d': 0.253, '91-180d': 0.102, '180d+': 0.078},
+           'Later':      {'0-14d': 0.152, '15-30d': 0.096, '31-90d': 0.047, '91-180d': 0.027, '180d+': 0.015}},
+    'w2': {'This Month': {'0-14d': 0.467, '15-30d': 0.357, '31-90d': 0.266, '91-180d': 0.215, '180d+': 0.232},
+           'Past Due':   {'0-14d': 0.361, '15-30d': 0.260, '31-90d': 0.289, '91-180d': 0.120, '180d+': 0.084},
+           'Later':      {'0-14d': 0.157, '15-30d': 0.088, '31-90d': 0.045, '91-180d': 0.023, '180d+': 0.013}},
+    'w3': {'This Month': {'0-14d': 0.449, '15-30d': 0.334, '31-90d': 0.269, '91-180d': 0.230, '180d+': 0.259},
+           'Past Due':   {'0-14d': 0.374, '15-30d': 0.208, '31-90d': 0.262, '91-180d': 0.074, '180d+': 0.097},
+           'Later':      {'0-14d': 0.140, '15-30d': 0.071, '31-90d': 0.040, '91-180d': 0.018, '180d+': 0.009}},
+    'w4': {'This Month': {'0-14d': 0.329, '15-30d': 0.278, '31-90d': 0.239, '91-180d': 0.225, '180d+': 0.224},
+           'Past Due':   {'0-14d': 0.301, '15-30d': 0.191, '31-90d': 0.144, '91-180d': 0.061, '180d+': 0.054},
+           'Later':      {'0-14d': 0.065, '15-30d': 0.038, '31-90d': 0.019, '91-180d': 0.009, '180d+': 0.005}},
+}
+WINDOW_LABELS = {'w1': 'Days 1-7', 'w2': 'Days 8-14', 'w3': 'Days 15-21', 'w4': 'Days 22+'}
+today_dom = pd.Timestamp.today().day
+pacing_window = 'w1' if today_dom <= 7 else 'w2' if today_dom <= 14 else 'w3' if today_dom <= 21 else 'w4'
+
+# Avg remaining same-month bookings NOT in open pipeline as of end of day N (new deals,
+# reopened/non-standard records). Same 2024-01..2026-10 backtest as PACING_RATES; forced
+# non-increasing (day 29+ averages skip February).
+INCOMING_REMAINING = {
+    1: 4694137, 2: 4597215, 3: 4439502, 4: 4288195, 5: 4101700,
+    6: 3937067, 7: 3808396, 8: 3665108, 9: 3513460, 10: 3327633,
+    11: 3084956, 12: 2924219, 13: 2727617, 14: 2593602, 15: 2437847,
+    16: 2272029, 17: 2088739, 18: 1893505, 19: 1761035, 20: 1583877,
+    21: 1466765, 22: 1361783, 23: 1229891, 24: 1083254, 25: 1042734,
+    26: 926267, 27: 813345, 28: 705577, 29: 705577, 30: 476294, 31: 0,
+}
+
+# ============================================================================
 # PAGE 1: FORECAST OVERVIEW
 # ============================================================================
 if page == "Forecast Overview":
@@ -471,29 +510,6 @@ if page == "Forecast Overview":
     st.caption("Revenue Recovery forecasting utilizes Finance forecasting at this time, due to lack of available historic data.")
 
     # ---- Load Pipeline Data (used by Month Pacing and Open Pipeline sections) ----
-    AGE_CLOSE_RATES = {'0-14d': 0.89, '15-30d': 0.80, '31-90d': 0.61, '91-180d': 0.39, '180d+': 0.31}
-
-    # Share of open pipeline ARR that books in the CURRENT month, by day-of-month window x close-date
-    # bucket x deal age. Backtested 2024-01..2026-10 by rebuilding pipeline as-of each day from
-    # LEAD_OPPORTUNITY_STATUS_HISTORY (open stages) + OPPORTUNITY_FIELD_HISTORY (CloseDate as-of).
-    # Captures in-month rep book updates: pushes out, losses, past-due resets and pull-ins.
-    PACING_RATES = {
-        'w1': {'This Month': {'0-14d': 0.446, '15-30d': 0.354, '31-90d': 0.251, '91-180d': 0.196, '180d+': 0.204},
-               'Past Due':   {'0-14d': 0.289, '15-30d': 0.314, '31-90d': 0.253, '91-180d': 0.102, '180d+': 0.078},
-               'Later':      {'0-14d': 0.152, '15-30d': 0.096, '31-90d': 0.047, '91-180d': 0.027, '180d+': 0.015}},
-        'w2': {'This Month': {'0-14d': 0.467, '15-30d': 0.357, '31-90d': 0.266, '91-180d': 0.215, '180d+': 0.232},
-               'Past Due':   {'0-14d': 0.361, '15-30d': 0.260, '31-90d': 0.289, '91-180d': 0.120, '180d+': 0.084},
-               'Later':      {'0-14d': 0.157, '15-30d': 0.088, '31-90d': 0.045, '91-180d': 0.023, '180d+': 0.013}},
-        'w3': {'This Month': {'0-14d': 0.449, '15-30d': 0.334, '31-90d': 0.269, '91-180d': 0.230, '180d+': 0.259},
-               'Past Due':   {'0-14d': 0.374, '15-30d': 0.208, '31-90d': 0.262, '91-180d': 0.074, '180d+': 0.097},
-               'Later':      {'0-14d': 0.140, '15-30d': 0.071, '31-90d': 0.040, '91-180d': 0.018, '180d+': 0.009}},
-        'w4': {'This Month': {'0-14d': 0.329, '15-30d': 0.278, '31-90d': 0.239, '91-180d': 0.225, '180d+': 0.224},
-               'Past Due':   {'0-14d': 0.301, '15-30d': 0.191, '31-90d': 0.144, '91-180d': 0.061, '180d+': 0.054},
-               'Later':      {'0-14d': 0.065, '15-30d': 0.038, '31-90d': 0.019, '91-180d': 0.009, '180d+': 0.005}},
-    }
-    WINDOW_LABELS = {'w1': 'Days 1-7', 'w2': 'Days 8-14', 'w3': 'Days 15-21', 'w4': 'Days 22+'}
-    today_dom = pd.Timestamp.today().day
-    pacing_window = 'w1' if today_dom <= 7 else 'w2' if today_dom <= 14 else 'w3' if today_dom <= 21 else 'w4'
 
     @st.cache_data(ttl=600)
     def load_pipeline_scored():
@@ -689,17 +705,6 @@ if page == "Forecast Overview":
             })
             burn_combined = pd.concat([burn_combined, proj_data])
 
-        # Avg remaining same-month bookings NOT in open pipeline as of end of day N (new deals,
-        # reopened/non-standard records). Same 2024-01..2026-10 backtest as PACING_RATES; forced
-        # non-increasing (day 29+ averages skip February).
-        INCOMING_REMAINING = {
-            1: 4694137, 2: 4597215, 3: 4439502, 4: 4288195, 5: 4101700,
-            6: 3937067, 7: 3808396, 8: 3665108, 9: 3513460, 10: 3327633,
-            11: 3084956, 12: 2924219, 13: 2727617, 14: 2593602, 15: 2437847,
-            16: 2272029, 17: 2088739, 18: 1893505, 19: 1761035, 20: 1583877,
-            21: 1466765, 22: 1361783, 23: 1229891, 24: 1083254, 25: 1042734,
-            26: 926267, 27: 813345, 28: 705577, 29: 705577, 30: 476294, 31: 0,
-        }
         remaining_days = days_in_month - days_elapsed
         incoming_expected = INCOMING_REMAINING.get(days_elapsed, 0) if remaining_days > 0 else 0
 
@@ -1689,22 +1694,109 @@ elif page == "Lead Source":
         'Median days to close': h_cycle,
     }).reindex([s for s in order if s in h.index])
 
-    # Expected bookings by source and month: booked so far (this month) + open pipeline x trailing win rate
+    # Expected bookings by source and month. Current month = Forecast Overview month-pacing method (MTD +
+    # open pipeline x PACING_RATES + incoming + RR actual/pipeline), so it ties to Total Coverage. Later months =
+    # open pipeline closing that month x trailing win rate, with RR at its finance forecast.
+    @st.cache_data(ttl=600)
+    def load_ls_pacing(current_month):
+        return session.sql(f"""
+            WITH fx AS (
+                SELECT CURRENCY_CODE AS currency, TO_CHAR(STARTING_DATE, 'YYYY-MM') AS month_key, 1 / EXCHANGE_RATE AS rate
+                FROM PROD_PROVISIONING.BUSINESS_CENTRAL.CURRENCY_EXCHANGE_RATE
+            ),
+            fx_latest AS (
+                SELECT currency, rate FROM fx
+                QUALIFY ROW_NUMBER() OVER (PARTITION BY currency ORDER BY month_key DESC) = 1
+            )
+            SELECT 'mtd' AS KIND, {lead_source_sql('d')} AS SRC, NULL AS CLOSE_WINDOW, NULL AS AGE_BUCKET,
+                   COUNT(DISTINCT d.OPP_ID) AS N,
+                   SUM((CASE WHEN d.CURRENCY_CODE IN ('AUD','CAD','EUR')
+                             THEN d.BOOKINGS_ANNUALIZED_RECURRING_REVENUE / COALESCE(f.rate, fl.rate)
+                             ELSE d.BOOKINGS_ANNUALIZED_RECURRING_REVENUE END) * os.SPLIT_PERCENTAGE / 100) AS ARR
+            FROM PROD_PROVISIONING.FINANCE_SHARE.DEALS_DATA d
+            JOIN PROD_PROVISIONING.SALESFORCE.OPPORTUNITY_SPLIT os
+                ON os.OPPORTUNITY_ID = d.OPP_ID AND os.OPPORTUNITY_SPLIT_TYPE = 'Commissionable ARR'
+            JOIN PROD_PROVISIONING.SALESFORCE.OPPORTUNITY o ON o.OPPORTUNITY_ID = d.OPP_ID
+            LEFT JOIN fx f ON f.currency = d.CURRENCY_CODE AND f.month_key = TO_CHAR(d.ESTIMATED_CLOSE_DATE, 'YYYY-MM')
+            LEFT JOIN fx_latest fl ON fl.currency = d.CURRENCY_CODE
+            WHERE d.DEAL_STAGE = 'Closed Won'
+                AND TO_CHAR(d.ESTIMATED_CLOSE_DATE, 'YYYY-MM') = '{current_month}'
+                AND COALESCE(o.OPPORTUNITY_TYPE, '') <> 'Rate Reduction'
+                AND COALESCE(d.BOOKING, '') <> 'Other'
+                AND NOT (COALESCE(d.BOOKING, '') = '' AND d.BOOKINGS_ANNUALIZED_RECURRING_REVENUE < 0)
+                AND os.EMPLOYEE_REPORTING_GROUP NOT IN
+                    ('Do Not Report', 'System Admin', 'Customer Success', 'Revenue Recovery')
+            GROUP BY 1, 2, 3, 4
+            UNION ALL
+            SELECT 'pipe', {lead_source_sql('d')},
+                CASE WHEN d.ESTIMATED_CLOSE_DATE < CURRENT_DATE() THEN 'Past Due'
+                     WHEN d.ESTIMATED_CLOSE_DATE <= LAST_DAY(CURRENT_DATE()) THEN 'This Month'
+                     ELSE 'Later' END,
+                CASE WHEN DATEDIFF('day', d.DEAL_CREATED_DATE, CURRENT_DATE()) <= 14 THEN '0-14d'
+                     WHEN DATEDIFF('day', d.DEAL_CREATED_DATE, CURRENT_DATE()) <= 30 THEN '15-30d'
+                     WHEN DATEDIFF('day', d.DEAL_CREATED_DATE, CURRENT_DATE()) <= 90 THEN '31-90d'
+                     WHEN DATEDIFF('day', d.DEAL_CREATED_DATE, CURRENT_DATE()) <= 180 THEN '91-180d'
+                     ELSE '180d+' END,
+                COUNT(DISTINCT d.OPP_ID),
+                SUM((CASE WHEN d.CURRENCY_CODE IN ('AUD','CAD','EUR')
+                          THEN d.COMMISSIONABLE_ARR / COALESCE(fl.rate, 1)
+                          ELSE d.COMMISSIONABLE_ARR END) * os.SPLIT_PERCENTAGE / 100)
+            FROM PROD_PROVISIONING.FINANCE_SHARE.DEALS_DATA d
+            JOIN PROD_PROVISIONING.SALESFORCE.OPPORTUNITY_SPLIT os
+                ON os.OPPORTUNITY_ID = d.OPP_ID AND os.OPPORTUNITY_SPLIT_TYPE = 'Commissionable ARR'
+            JOIN PROD_PROVISIONING.SALESFORCE.OPPORTUNITY o ON o.OPPORTUNITY_ID = d.OPP_ID
+            LEFT JOIN fx_latest fl ON fl.currency = d.CURRENCY_CODE
+            WHERE d.BOOKING = 'Pipeline'
+                AND d.DEAL_TYPE IN ('opportunity from lead', 'direct opportunity')
+                AND COALESCE(o.OPPORTUNITY_TYPE, '') <> 'Rate Reduction'
+                AND os.EMPLOYEE_REPORTING_GROUP NOT IN
+                    ('Do Not Report', 'System Admin', 'Customer Success', 'Revenue Recovery')
+            GROUP BY 1, 2, 3, 4
+        """).to_pandas()
+
     months3 = [this_month + pd.DateOffset(months=i) for i in range(3)]
-    op = open_p.groupby(['SRC', 'MONTH'])[['N', 'ARR']].sum().reset_index()
-    op['WIN_RATE'] = op['SRC'].map(stats['Win rate']).fillna(0.0)
-    op['EXPECTED'] = op['ARR'] * op['WIN_RATE']
-    cur_booked = booked[booked['MONTH'] == this_month].groupby('SRC')['ARR'].sum()
+    cur_key = this_month.strftime('%Y-%m')
+
+    def pace_rate(window, age):
+        return PACING_RATES[pacing_window][window if window in ('This Month', 'Past Due') else 'Later'].get(age, 0)
+
+    lp = load_ls_pacing(cur_key)
+    lp[['N', 'ARR']] = lp[['N', 'ARR']].astype(float)
+    lp_pipe = lp[lp['KIND'] == 'pipe'].copy()
+    lp_pipe['EXPECTED'] = lp_pipe['ARR'] * [pace_rate(w, a) for w, a in zip(lp_pipe['CLOSE_WINDOW'], lp_pipe['AGE_BUCKET'])]
+    cur_booked = lp[lp['KIND'] == 'mtd'].groupby('SRC')['ARR'].sum()
+    cur_pipe = lp_pipe.groupby('SRC').agg(N=('N', 'sum'), ARR=('ARR', 'sum'), EXPECTED=('EXPECTED', 'sum')).reset_index()
+    cur_pipe['MONTH'] = this_month
+
+    # Revenue Recovery this month: actual RR bookings + RR pipeline at pacing rates (as Forecast Overview)
+    rr_pipe = load_rr_pipeline()
+    rr_pipe_exp = float((rr_pipe['PIPELINE_ARR'].astype(float)
+                         * [pace_rate(w, a) for w, a in zip(rr_pipe['CLOSE_WINDOW'], rr_pipe['AGE_BUCKET'])]).sum()) \
+        if len(rr_pipe) else 0.0
+    rr_now = rr_month_arr().get(cur_key, 0.0) + rr_pipe_exp
+    days_in_month = (this_month + pd.offsets.MonthEnd(0)).day
+    days_elapsed = pd.Timestamp.today().day
+    incoming = INCOMING_REMAINING.get(days_elapsed, 0) if days_in_month - days_elapsed > 0 else 0
+
+    # Later months: open pipeline dated that month x trailing win rate
+    op = open_p[open_p['MONTH'] > this_month].groupby(['SRC', 'MONTH'])[['N', 'ARR']].sum().reset_index()
+    op['EXPECTED'] = op['ARR'] * op['SRC'].map(stats['Win rate']).fillna(0.0)
+    op = pd.concat([cur_pipe[cur_pipe['SRC'].isin(order)], op], ignore_index=True)
+    op['WIN_RATE'] = op['EXPECTED'] / op['ARR'].where(op['ARR'] != 0)
     exp_tbl = op.pivot_table(index='SRC', columns='MONTH', values='EXPECTED', aggfunc='sum') \
                 .reindex(index=order, columns=months3).fillna(0.0)
     exp_tbl[this_month] = exp_tbl[this_month] + cur_booked.reindex(order).fillna(0.0)
-    # Revenue Recovery has no lead-source pipeline; its finance forecast (RR plan + MANUAL_ADJ) stands in, so the
-    # totals compare like for like with the full ML forecast used on the other pages
+    # Revenue Recovery has no lead-source pipeline; later months use its finance forecast (RR plan + MANUAL_ADJ)
     mkeys = [m.strftime('%Y-%m') for m in months3]
     rr_fc = pd.Series(rr_plan_month(), dtype=float).reindex(mkeys).fillna(0.0) \
         + pd.Series(MANUAL_ADJ, dtype=float).reindex(mkeys).fillna(0.0)
     rr_fc.index = months3
+    rr_fc[this_month] = rr_now
+    INCOMING_ROW = 'Incoming (not yet in pipeline)'
+    inc_fc = pd.Series(0.0, index=months3)
+    inc_fc[this_month] = incoming
     exp_tbl.loc[RR_TEAM] = rr_fc
+    exp_tbl.loc[INCOMING_ROW] = inc_fc
 
     # Table — expected bookings, current month through 3 months out
     show_exp = exp_tbl.copy()
@@ -1712,8 +1804,10 @@ elif page == "Lead Source":
     show_exp['Total'] = show_exp.sum(axis=1)
     show_exp.loc['Total'] = show_exp.sum(axis=0)
     st.dataframe(show_exp.style.format("${:,.0f}"))
-    st.caption(f"Expected bookings = open pipeline closing that month × trailing win rate; {this_month:%b %Y} also "
-               "includes bookings closed so far this month. Revenue Recovery = finance forecast.")
+    st.caption(f"{this_month:%b %Y} uses the Forecast Overview month-pacing method (booked so far + open pipeline at "
+               f"{WINDOW_LABELS[pacing_window].lower()} pacing rates + incoming + Revenue Recovery actual/pipeline), so its "
+               "total ties to Total Coverage. Later months = open pipeline closing that month × trailing win rate, "
+               "with Revenue Recovery at its finance forecast.")
 
     # Expected bookings vs ML forecast
     st.subheader("Expected Bookings vs ML Forecast")
@@ -1733,12 +1827,15 @@ elif page == "Lead Source":
     pop = op[op['MONTH'].isin(pmonths)]
     by_src = pop.groupby('SRC').agg(OPEN_OPPS=('N', 'sum'), PIPELINE=('ARR', 'sum'), EXPECTED=('EXPECTED', 'sum')) \
                 .reindex(order).fillna(0.0)
-    by_src['WIN_RATE'] = by_src.index.map(stats['Win rate'])
+    by_src['WIN_RATE'] = by_src['EXPECTED'] / by_src['PIPELINE'].where(by_src['PIPELINE'] != 0)
     by_src['BOOKED'] = by_src.index.map(cur_booked).fillna(0.0) if this_month in pmonths else 0.0
     by_src['TOTAL'] = by_src['BOOKED'] + by_src['EXPECTED']
-    by_src.loc[RR_TEAM] = 0.0
-    by_src.loc[RR_TEAM, ['WIN_RATE']] = float('nan')
-    by_src.loc[RR_TEAM, 'TOTAL'] = rr_fc.reindex(pmonths).sum()
+    for row, fc in [(RR_TEAM, rr_fc), (INCOMING_ROW, inc_fc)]:
+        by_src.loc[row] = 0.0
+        by_src.loc[row, 'WIN_RATE'] = float('nan')
+        by_src.loc[row, 'TOTAL'] = fc.reindex(pmonths).sum()
+    if this_month not in pmonths:
+        by_src = by_src.drop(index=INCOMING_ROW)
     by_src['SHARE'] = by_src['TOTAL'] / by_src['TOTAL'].sum() if by_src['TOTAL'].sum() else 0.0
     by_src = by_src[['BOOKED', 'OPEN_OPPS', 'PIPELINE', 'WIN_RATE', 'EXPECTED', 'TOTAL', 'SHARE']]
     tot = by_src.sum()
@@ -1748,27 +1845,27 @@ elif page == "Lead Source":
     m1, m2, m3 = st.columns(3)
     m1.metric(f"Booked + expected ({period_label})", f"${tot['TOTAL'] / 1e6:.1f}M")
     m2.metric("ML forecast", f"${total_ml / 1e6:.1f}M" if pd.notna(total_ml) else "—")
-    m3.metric("Needed from new pipeline", f"${needed / 1e6:+.1f}M" if pd.notna(needed) else "—",
-              delta=f"{needed / total_ml:.0%} of ML forecast" if pd.notna(needed) and total_ml else None,
-              delta_color="off",
-              help="ML forecast minus booked and expected-from-pipeline: bookings that must come from "
-                   "deals not yet in the pipeline")
+    m3.metric("Gap to ML forecast", f"${-needed / 1e6:+.1f}M" if pd.notna(needed) else "—",
+              delta=f"{-needed / total_ml:+.0%} vs ML forecast" if pd.notna(needed) and total_ml else None,
+              delta_color="normal",
+              help="Booked + expected minus the ML forecast. This month includes incoming (deals not yet in "
+                   "pipeline), as on Forecast Overview; for later months a shortfall is the amount that must come "
+                   "from deals not yet in the pipeline.")
     by_src.loc['Total'] = tot
     by_src.loc['Total', 'WIN_RATE'] = tot['EXPECTED'] / tot['PIPELINE'] if tot['PIPELINE'] else float('nan')
     by_src.loc['Total', 'SHARE'] = 1.0 if tot['TOTAL'] else float('nan')
     st.dataframe(
         by_src.rename(columns={'BOOKED': 'Booked so far', 'OPEN_OPPS': 'Open opps', 'PIPELINE': 'Open pipeline',
-                               'WIN_RATE': 'Win rate', 'EXPECTED': 'Expected from pipeline',
+                               'WIN_RATE': 'Expected rate', 'EXPECTED': 'Expected from pipeline',
                                'TOTAL': 'Booked + expected', 'SHARE': 'Share'})
         .style.format({'Booked so far': '${:,.0f}', 'Open opps': '{:,.0f}', 'Open pipeline': '${:,.0f}',
-                       'Win rate': '{:.1%}', 'Expected from pipeline': '${:,.0f}', 'Booked + expected': '${:,.0f}',
+                       'Expected rate': '{:.1%}', 'Expected from pipeline': '${:,.0f}', 'Booked + expected': '${:,.0f}',
                        'Share': '{:.1%}'}, na_rep='—'))
-    st.caption("Open pipeline = Qualification, Discovery, Proof, Negotiation with an estimated close date in the period, "
-               "valued at Commissionable ARR; past-due opportunities count in the current month. The ML forecast "
-               "matches the other pages and includes the Revenue Recovery finance forecast, which is shown as its "
-               "own row (Booked + expected) since RR has no lead-source pipeline. Fast-cycle "
-               "sources (Inbound, Community) book most deals created in the same month, so a large 'needed from new "
-               "pipeline' share is normal.")
+    st.caption("Current month: open pipeline = all open opportunities (dated this month, past due or later) at "
+               "the Forecast Overview pacing rates by deal age; booked so far uses estimated close date in the month. "
+               "Later months: open opportunities dated that month at the trailing win rate (Expected rate = expected "
+               "÷ pipeline). Pipeline valued at Commissionable ARR. The ML forecast matches the other pages. "
+               "Unknown lead sources are excluded, so this month can differ from Total Coverage by their small amount.")
 
     chart_src = st.selectbox("Monthly view", ['All selected sources'] + order, key='ls_chart_src')
     srcs = order if chart_src == 'All selected sources' else [chart_src]
@@ -1780,17 +1877,18 @@ elif page == "Lead Source":
                        {'MONTH': m, 'SERIES': 'Expected from open pipeline', 'ORDER': 1, 'ARR': e}]
         if chart_src == 'All selected sources':
             rr_m = rr_fc.get(m, 0.0)
-            month_rows.append({'MONTH': m, 'SERIES': 'Revenue Recovery (finance forecast)', 'ORDER': 2, 'ARR': rr_m})
+            month_rows.append({'MONTH': m, 'SERIES': 'Revenue Recovery', 'ORDER': 2, 'ARR': rr_m})
+            month_rows.append({'MONTH': m, 'SERIES': INCOMING_ROW, 'ORDER': 3, 'ARR': inc_fc.get(m, 0.0)})
             if pd.notna(ml.get(m)):
-                month_rows.append({'MONTH': m, 'SERIES': 'Needed from new pipeline', 'ORDER': 3,
-                                   'ARR': max(ml[m] - b - e - rr_m, 0.0)})
+                month_rows.append({'MONTH': m, 'SERIES': 'Gap to ML forecast', 'ORDER': 4,
+                                   'ARR': max(ml[m] - b - e - rr_m - inc_fc.get(m, 0.0), 0.0)})
     mdf = pd.DataFrame(month_rows)
     layers = alt.Chart(mdf).mark_bar().encode(
         x=alt.X('yearmonth(MONTH):T', title='Month'),
         y=alt.Y('ARR:Q', title='ARR', axis=alt.Axis(format='$,.0s'), stack=True),
         color=alt.Color('SERIES:N', title=None,
-                        sort=['Booked so far', 'Expected from open pipeline', 'Revenue Recovery (finance forecast)',
-                              'Needed from new pipeline']),
+                        sort=['Booked so far', 'Expected from open pipeline', 'Revenue Recovery', INCOMING_ROW,
+                              'Gap to ML forecast']),
         order=alt.Order('ORDER:Q'),
         tooltip=[alt.Tooltip('yearmonth(MONTH):T', title='Month'), alt.Tooltip('SERIES:N', title='Component'),
                  alt.Tooltip('ARR:Q', format='$,.0f')])
