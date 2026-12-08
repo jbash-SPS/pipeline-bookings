@@ -2158,17 +2158,19 @@ elif page == "Pipeline Health (In Dev)":
     val_long = val.melt(['MONTH', 'CLOSING_RATE'], var_name='SERIES', value_name='ARR').dropna(subset=['ARR'])
     val_long['SERIES'] = val_long['SERIES'].map({'OPEN_PIPELINE_ARR': 'Open pipeline',
                                                  'BOOKINGS_ARR': 'Closed won bookings'})
-    st.altair_chart(
-        alt.Chart(val_long).mark_line(point=False).encode(
-            x=alt.X('MONTH:T', title=None),
-            y=alt.Y('ARR:Q', title='USD', axis=alt.Axis(format='$~s')),
-            color=alt.Color('SERIES:N', title=None, legend=alt.Legend(orient='top'),
-                            sort=['Open pipeline', 'Closed won bookings']),
-            tooltip=[alt.Tooltip('MONTH:T', format='%b %Y', title='Month'), alt.Tooltip('SERIES:N', title='Series'),
-                     alt.Tooltip('ARR:Q', format='$,.0f'),
-                     alt.Tooltip('CLOSING_RATE:Q', format='.1%', title='Closing rate')]
-        ).properties(height=320)
+    lines = alt.Chart(val_long).mark_line(point=False).encode(
+        x=alt.X('MONTH:T', title=None),
+        y=alt.Y('ARR:Q', title='USD', axis=alt.Axis(format='$~s')),
+        color=alt.Color('SERIES:N', title=None, legend=alt.Legend(orient='top'),
+                        sort=['Open pipeline', 'Closed won bookings']),
+        tooltip=[alt.Tooltip('MONTH:T', format='%b %Y', title='Month'), alt.Tooltip('SERIES:N', title='Series'),
+                 alt.Tooltip('ARR:Q', format='$,.0f'),
+                 alt.Tooltip('CLOSING_RATE:Q', format='.1%', title='Closing rate')]
     )
+    # Year markers: light gray dashed rule at each Jan 1 inside the window
+    years = pd.DataFrame({'MONTH': [m for m in val['MONTH'] if m.month == 1 and m > val['MONTH'].min()]})
+    year_rules = alt.Chart(years).mark_rule(color='lightgray', strokeDash=[4, 4]).encode(x='MONTH:T')
+    st.altair_chart((year_rules + lines).properties(height=320))
     recent = val.dropna(subset=['BOOKINGS_ARR']).tail(12)
     if len(recent):
         st.caption(f"Last 12 complete months: {recent['BOOKINGS_ARR'].sum() / recent['OPEN_PIPELINE_ARR'].sum():.1%} "
