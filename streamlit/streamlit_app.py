@@ -1698,6 +1698,13 @@ elif page == "Lead Source":
     exp_tbl = op.pivot_table(index='SRC', columns='MONTH', values='EXPECTED', aggfunc='sum') \
                 .reindex(index=order, columns=months3).fillna(0.0)
     exp_tbl[this_month] = exp_tbl[this_month] + cur_booked.reindex(order).fillna(0.0)
+    # Revenue Recovery has no lead-source pipeline; its finance forecast (RR plan + MANUAL_ADJ) stands in, so the
+    # totals compare like for like with the full ML forecast used on the other pages
+    mkeys = [m.strftime('%Y-%m') for m in months3]
+    rr_fc = pd.Series(rr_plan_month(), dtype=float).reindex(mkeys).fillna(0.0) \
+        + pd.Series(MANUAL_ADJ, dtype=float).reindex(mkeys).fillna(0.0)
+    rr_fc.index = months3
+    exp_tbl.loc[RR_TEAM] = rr_fc
 
     # Table — expected bookings, current month through 3 months out
     show_exp = exp_tbl.copy()
@@ -1706,7 +1713,7 @@ elif page == "Lead Source":
     show_exp.loc['Total'] = show_exp.sum(axis=0)
     st.dataframe(show_exp.style.format("${:,.0f}"))
     st.caption(f"Expected bookings = open pipeline closing that month × trailing win rate; {this_month:%b %Y} also "
-               "includes bookings closed so far this month. Revenue Recovery excluded.")
+               "includes bookings closed so far this month. Revenue Recovery = finance forecast.")
 
     # Expected bookings vs ML forecast
     st.subheader("Expected Bookings vs ML Forecast")
@@ -1720,9 +1727,8 @@ elif page == "Lead Source":
     agg_fc = forecast_df[forecast_df['GRAIN'] == 'aggregate'].copy()
     agg_fc['MONTH'] = pd.to_datetime(agg_fc['PERIOD_DATE'].astype(str).str.strip('"')).dt.to_period('M').dt.to_timestamp()
     agg_fc['MKEY'] = agg_fc['MONTH'].dt.strftime('%Y-%m')
-    agg_fc['ML_EX_RR'] = (agg_fc['PREDICTED_ARR'].astype(float) - agg_fc['MKEY'].map(rr_plan_month()).fillna(0.0)
-                          - agg_fc['MKEY'].map(MANUAL_ADJ).fillna(0.0))
-    ml = agg_fc.set_index('MONTH')['ML_EX_RR'].reindex(pmonths)
+    # Full ML forecast, as on Forecast Overview / Team Breakdown (includes the RR finance forecast)
+    ml = agg_fc.set_index('MONTH')['PREDICTED_ARR'].astype(float).reindex(pmonths)
 
     pop = op[op['MONTH'].isin(pmonths)]
     by_src = pop.groupby('SRC').agg(OPEN_OPPS=('N', 'sum'), PIPELINE=('ARR', 'sum'), EXPECTED=('EXPECTED', 'sum')) \
@@ -1730,6 +1736,9 @@ elif page == "Lead Source":
     by_src['WIN_RATE'] = by_src.index.map(stats['Win rate'])
     by_src['BOOKED'] = by_src.index.map(cur_booked).fillna(0.0) if this_month in pmonths else 0.0
     by_src['TOTAL'] = by_src['BOOKED'] + by_src['EXPECTED']
+    by_src.loc[RR_TEAM] = 0.0
+    by_src.loc[RR_TEAM, ['WIN_RATE']] = float('nan')
+    by_src.loc[RR_TEAM, 'TOTAL'] = rr_fc.reindex(pmonths).sum()
     by_src['SHARE'] = by_src['TOTAL'] / by_src['TOTAL'].sum() if by_src['TOTAL'].sum() else 0.0
     by_src = by_src[['BOOKED', 'OPEN_OPPS', 'PIPELINE', 'WIN_RATE', 'EXPECTED', 'TOTAL', 'SHARE']]
     tot = by_src.sum()
@@ -1738,7 +1747,7 @@ elif page == "Lead Source":
 
     m1, m2, m3 = st.columns(3)
     m1.metric(f"Booked + expected ({period_label})", f"${tot['TOTAL'] / 1e6:.1f}M")
-    m2.metric("ML forecast (ex RR)", f"${total_ml / 1e6:.1f}M" if pd.notna(total_ml) else "—")
+    m2.metric("ML forecast", f"${total_ml / 1e6:.1f}M" if pd.notna(total_ml) else "—")
     m3.metric("Needed from new pipeline", f"${needed / 1e6:+.1f}M" if pd.notna(needed) else "—",
               delta=f"{needed / total_ml:.0%} of ML forecast" if pd.notna(needed) and total_ml else None,
               delta_color="off",
@@ -1756,7 +1765,8 @@ elif page == "Lead Source":
                        'Share': '{:.1%}'}, na_rep='—'))
     st.caption("Open pipeline = Qualification, Discovery, Proof, Negotiation with an estimated close date in the period, "
                "valued at Commissionable ARR; past-due opportunities count in the current month. The ML forecast "
-               "excludes the Revenue Recovery plan and manual adjustments so it compares like for like. Fast-cycle "
+               "matches the other pages and includes the Revenue Recovery finance forecast, which is shown as its "
+               "own row (Booked + expected) since RR has no lead-source pipeline. Fast-cycle "
                "sources (Inbound, Community) book most deals created in the same month, so a large 'needed from new "
                "pipeline' share is normal.")
 
@@ -1768,15 +1778,19 @@ elif page == "Lead Source":
         e = op[(op['MONTH'] == m) & op['SRC'].isin(srcs)]['EXPECTED'].sum()
         month_rows += [{'MONTH': m, 'SERIES': 'Booked so far', 'ORDER': 0, 'ARR': b},
                        {'MONTH': m, 'SERIES': 'Expected from open pipeline', 'ORDER': 1, 'ARR': e}]
-        if chart_src == 'All selected sources' and pd.notna(ml.get(m)):
-            month_rows.append({'MONTH': m, 'SERIES': 'Needed from new pipeline', 'ORDER': 2,
-                               'ARR': max(ml[m] - b - e, 0.0)})
+        if chart_src == 'All selected sources':
+            rr_m = rr_fc.get(m, 0.0)
+            month_rows.append({'MONTH': m, 'SERIES': 'Revenue Recovery (finance forecast)', 'ORDER': 2, 'ARR': rr_m})
+            if pd.notna(ml.get(m)):
+                month_rows.append({'MONTH': m, 'SERIES': 'Needed from new pipeline', 'ORDER': 3,
+                                   'ARR': max(ml[m] - b - e - rr_m, 0.0)})
     mdf = pd.DataFrame(month_rows)
     layers = alt.Chart(mdf).mark_bar().encode(
         x=alt.X('yearmonth(MONTH):T', title='Month'),
         y=alt.Y('ARR:Q', title='ARR', axis=alt.Axis(format='$,.0s'), stack=True),
         color=alt.Color('SERIES:N', title=None,
-                        sort=['Booked so far', 'Expected from open pipeline', 'Needed from new pipeline']),
+                        sort=['Booked so far', 'Expected from open pipeline', 'Revenue Recovery (finance forecast)',
+                              'Needed from new pipeline']),
         order=alt.Order('ORDER:Q'),
         tooltip=[alt.Tooltip('yearmonth(MONTH):T', title='Month'), alt.Tooltip('SERIES:N', title='Component'),
                  alt.Tooltip('ARR:Q', format='$,.0f')])
@@ -1785,10 +1799,10 @@ elif page == "Lead Source":
         layers = layers + alt.Chart(ml_df).mark_tick(thickness=3, size=40, color='black').encode(
             x='yearmonth(MONTH):T', y='ML:Q',
             tooltip=[alt.Tooltip('yearmonth(MONTH):T', title='Month'),
-                     alt.Tooltip('ML:Q', format='$,.0f', title='ML forecast (ex RR)')])
+                     alt.Tooltip('ML:Q', format='$,.0f', title='ML forecast')])
     st.altair_chart(layers.properties(height=320, title=f"{chart_src}: booked and expected bookings"))
     if chart_src == 'All selected sources':
-        st.caption("Black tick = ML forecast (ex RR). The ML forecast is not split by lead source, so it is shown "
+        st.caption("Black tick = ML forecast. The ML forecast is not split by lead source, so it is shown "
                    "only for all selected sources.")
 
     # Actual bookings — prior 12 complete months
